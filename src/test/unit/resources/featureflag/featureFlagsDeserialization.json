@@ -75,7 +75,8 @@
         "aeResyncIdOrderTripwireFailFast": true,
         "aeResyncHashJoin": true,
         "oidcAuth": true,
-        "forceDisableSourceCollectionCountUpdater": true
+        "forceDisableSourceCollectionCountUpdater": true,
+        "resyncOnRenameAfterMissingFullDocument": true
       }
     },
     {
@@ -136,7 +137,8 @@
         "aeResyncIdOrderTripwireFailFast": false,
         "aeResyncHashJoin": false,
         "oidcAuth": false,
-        "forceDisableSourceCollectionCountUpdater": false
+        "forceDisableSourceCollectionCountUpdater": false,
+        "resyncOnRenameAfterMissingFullDocument": false
       }
     }
   ],

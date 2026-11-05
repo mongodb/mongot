@@ -88,6 +88,12 @@ public class ReplicationIndexManager implements IndexManager {
   static final String FORCE_MERGE_MAX_NUM_SEGMENTS_PROPERTY =
       "mongot.perf.forceMergeMaxNumSegments";
 
+  /**
+   * A rename resyncs the index only if an UPDATE was converted to a DELETE within this window
+   * before it. The lost updates are read just before the rename event, so a short window suffices.
+   */
+  private static final Duration RENAME_RESYNC_LOOKBACK = Duration.ofMinutes(30);
+
   private static final String EMPTY_EXCEPTION_METRIC_FIELD = "None";
   private static final String INDEX_DROPPED_COUNTER_UNKNOWN_TAG = "unknown";
   // Base name of the auto-embedding internal-search database. Kept in sync with
@@ -1135,7 +1141,7 @@ public class ReplicationIndexManager implements IndexManager {
           exceededIndex(String.valueOf(steadyStateException.getMessage()));
       case DOCS_EXCEEDED -> staleIndex(StaleStatusReason.DOCS_EXCEEDED, Optional.empty());
       case RENAMED -> {
-        this.logger.info("Witnessed rename event. Resuming immediately.");
+        this.logger.info("Witnessed rename event.");
         ChangeStreamResumeInfo renameResumeInfo = steadyStateException.getResumeInfo();
         IndexDefinition indexDefinition = this.index.getDefinition();
         this.logger.info(
@@ -1144,6 +1150,18 @@ public class ReplicationIndexManager implements IndexManager {
             renameResumeInfo.getNamespace().getCollectionName());
         indexDefinition.setLastObservedCollectionName(
             renameResumeInfo.getNamespace().getCollectionName());
+        if (shouldResyncAfterRename()) {
+          this.logger.info(
+              "Updates were converted to deletes within the last {} minutes before the rename, "
+                  + "so documents may be missing from the index. Resyncing the index.",
+              RENAME_RESYNC_LOOKBACK.toMinutes());
+          this.metricsFactory.counter("renameResyncAfterMissingFullDocument").increment();
+          handleSteadyStateNonInvalidatingResync(
+              SteadyStateException.createNonInvalidatingResync(
+                  steadyStateException, "resyncing after rename following missing full documents"));
+          return;
+        }
+        this.logger.info("Resuming immediately.");
         resumeSteadyState(steadyStateException.getResumeInfo());
         return;
       }
@@ -1167,6 +1185,14 @@ public class ReplicationIndexManager implements IndexManager {
     return cause.isPresent() && Errors.isIngressRequestRateLimitError(cause.get())
         ? DurationUtils.getRandomFullDistributionDuration(this.requestRateLimitBackoff)
         : defaultBackoff;
+  }
+
+  private boolean shouldResyncAfterRename() {
+    return this.featureFlags.isEnabled(Feature.RESYNC_ON_RENAME_AFTER_MISSING_FULL_DOCUMENT)
+        && this.index
+            .getMetricsUpdater()
+            .getIndexingMetricsUpdater()
+            .hasRecentUpdateToDeleteConversion(RENAME_RESYNC_LOOKBACK);
   }
 
   protected void handleSteadyStateNonInvalidatingResync(SteadyStateException steadyStateException) {

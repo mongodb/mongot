@@ -33,6 +33,7 @@ import io.micrometer.core.instrument.Tags;
 import io.micrometer.core.instrument.Timer;
 import java.io.Closeable;
 import java.io.IOException;
+import java.time.Duration;
 import java.util.EnumMap;
 import java.util.EnumSet;
 import java.util.HashMap;
@@ -319,6 +320,8 @@ public class IndexMetricsUpdater implements Closeable {
     private final Map<Bytes, Counter> changeStreamEventSizeCounters;
     private final Counter updatesDeletedMissingFullDocument;
     private final Counter updatesDeletedMissingDocumentId;
+    private final UpdateToDeleteConversionTracker updateToDeleteConversionTracker =
+        new UpdateToDeleteConversionTracker();
     private final Counter bloomFilterIdPostingCreatedCounter;
     private final Counter lucene99IdPostingCreatedCounter;
 
@@ -536,6 +539,17 @@ public class IndexMetricsUpdater implements Closeable {
         int missingFullDocument, int missingDocumentId) {
       this.updatesDeletedMissingFullDocument.increment(missingFullDocument);
       this.updatesDeletedMissingDocumentId.increment(missingDocumentId);
+      if (missingFullDocument > 0 || missingDocumentId > 0) {
+        this.updateToDeleteConversionTracker.recordConversion();
+      }
+    }
+
+    /**
+     * Returns true if a change stream UPDATE was converted to a DELETE within the given window
+     * ending now. In memory only: reset when mongot restarts.
+     */
+    public boolean hasRecentUpdateToDeleteConversion(Duration window) {
+      return this.updateToDeleteConversionTracker.hasConversionWithin(window);
     }
 
     @VisibleForTesting

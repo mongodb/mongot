@@ -1495,6 +1495,60 @@ public class ReplicationIndexManagerTest {
   }
 
   @Test
+  public void renamed_flagEnabledAndRecentMissingFullDocument_resyncsInsteadOfResuming()
+      throws Exception {
+    var flags =
+        FeatureFlags.withDefaults()
+            .enable(Feature.RESYNC_ON_RENAME_AFTER_MISSING_FULL_DOCUMENT)
+            .build();
+    try (Mocks mocks =
+        Mocks.exceptionalSteadyStateAfterMissingFullDocument(renamedException(), flags)) {
+      verify(mocks.index, timeout(5000))
+          .setStatus(indexStatusWithCode(IndexStatus.StatusCode.RECOVERING_NON_TRANSIENT));
+
+      verify(mocks.steadyStateManager, times(1))
+          .add(any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
+      mocks.assertMetric(
+          SteadyStateException.class, SteadyStateException.Type.RENAMED.name(), "None", "None");
+    }
+  }
+
+  @Test
+  public void renamed_flagEnabledAndNoMissingFullDocument_resumes() throws Exception {
+    var flags =
+        FeatureFlags.withDefaults()
+            .enable(Feature.RESYNC_ON_RENAME_AFTER_MISSING_FULL_DOCUMENT)
+            .build();
+    try (Mocks mocks = Mocks.exceptionalSteadyState(renamedException(), flags)) {
+      verify(mocks.steadyStateManager, timeout(10000).times(2))
+          .add(any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
+
+      verify(mocks.index, never())
+          .setStatus(indexStatusWithCode(IndexStatus.StatusCode.RECOVERING_NON_TRANSIENT));
+    }
+  }
+
+  @Test
+  public void renamed_flagDisabledAndRecentMissingFullDocument_resumes() throws Exception {
+    try (Mocks mocks =
+        Mocks.exceptionalSteadyStateAfterMissingFullDocument(
+            renamedException(), FeatureFlags.getDefault())) {
+      verify(mocks.steadyStateManager, timeout(10000).times(2))
+          .add(any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
+
+      verify(mocks.index, never())
+          .setStatus(indexStatusWithCode(IndexStatus.StatusCode.RECOVERING_NON_TRANSIENT));
+    }
+  }
+
+  private static SteadyStateException renamedException() {
+    return SteadyStateException.createRenamed(
+        ChangeStreamResumeInfo.create(
+            new MongoNamespace("database", "collection"),
+            ChangeStreamUtils.POST_BATCH_RESUME_TOKEN));
+  }
+
+  @Test
   public void testInvalidatedSteadyStateException() throws Exception {
     ChangeStreamResumeInfo resumeInfo =
         ChangeStreamResumeInfo.create(
@@ -2739,6 +2793,37 @@ public class ReplicationIndexManagerTest {
                   RESUME_INFO, IndexFormatVersion.CURRENT.versionNumber)),
           HANGING_INITIAL_SYNC_QUEUE,
           exceptionalSteadyStateManager(t),
+          HANGING_SYNONYM_MANAGER,
+          Optional.empty(),
+          Optional.empty(),
+          Optional.of(featureFlags));
+    }
+
+    /**
+     * Like {@link #exceptionalSteadyState(Throwable, FeatureFlags)}, but records an UPDATE to
+     * DELETE conversion on the index's metrics updater just before the exception, as change stream
+     * indexing does when an update arrives without a full document.
+     */
+    static Mocks exceptionalSteadyStateAfterMissingFullDocument(
+        Throwable t, FeatureFlags featureFlags) throws Exception {
+      AtomicBoolean firstTime = new AtomicBoolean(true);
+      Answer<CompletableFuture<Void>> answer =
+          invocation -> {
+            if (!firstTime.getAndSet(false)) {
+              return new CompletableFuture<>();
+            }
+            IndexMetricsUpdater metricsUpdater = invocation.getArgument(3);
+            metricsUpdater
+                .getIndexingMetricsUpdater()
+                .recordChangeStreamUpdateToDeleteConversions(1, 0);
+            return CompletableFuture.failedFuture(t);
+          };
+      return create(
+          Optional.of(
+              IndexCommitUserData.createChangeStreamResume(
+                  RESUME_INFO, IndexFormatVersion.CURRENT.versionNumber)),
+          HANGING_INITIAL_SYNC_QUEUE,
+          answer,
           HANGING_SYNONYM_MANAGER,
           Optional.empty(),
           Optional.empty(),

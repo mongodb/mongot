@@ -139,7 +139,14 @@ public enum Feature {
   // Kill switch for SourceCollectionCountUpdater, in case its hourly collStats calls prove costly.
   // Named for the off action so the updater runs by default and MMS can stop it by writing true.
   FORCE_DISABLE_SOURCE_COLLECTION_COUNT_UPDATER(
-      "forceDisableSourceCollectionCountUpdater", State.DISABLED);
+      "forceDisableSourceCollectionCountUpdater", State.DISABLED),
+  // After a collection rename, the server resolves updateLookup by the new name, so updates mongot
+  // has not read yet arrive without a full document and are converted to DELETEs, permanently
+  // dropping those documents. When enabled, a rename that follows such a conversion within the
+  // last 30 minutes resyncs the index (the current index keeps serving queries) instead of
+  // resuming. The conversion time is kept in memory only, so a restart in that window is missed.
+  RESYNC_ON_RENAME_AFTER_MISSING_FULL_DOCUMENT(
+      "resyncOnRenameAfterMissingFullDocument", State.DISABLED);
 
   private final String name;
   private final State defaultState;

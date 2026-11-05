@@ -786,6 +786,91 @@ public class ChangeStreamIndexManagerTest {
     }
 
     @Test
+    public void indexBatch_updateWithoutFullDocumentBeforeRename_marksRecentConversion()
+        throws Exception {
+      IndexMetricsUpdater metricsUpdater = newMetricsUpdater();
+      CompletableFuture<Void> future = new CompletableFuture<>();
+      ChangeStreamIndexManager manager = newManager(metricsUpdater, future);
+      Assert.assertFalse(
+          metricsUpdater
+              .getIndexingMetricsUpdater()
+              .hasRecentUpdateToDeleteConversion(Duration.ofMinutes(30)));
+
+      CompletableFuture<Void> indexFuture =
+          manager.indexBatch(
+                  new ChangeStreamBatch(
+                      toRawBsonDocuments(
+                          List.of(
+                              ChangeStreamUtils.insertEvent(1, MOCK_INDEX_DEFINITION),
+                              ChangeStreamUtils.updateNoDataEvent(2, null),
+                              ChangeStreamUtils.renameEvent(3),
+                              ChangeStreamUtils.invalidateEvent(4))),
+                      ChangeStreamUtils.POST_BATCH_RESUME_TOKEN,
+                      Optional.of(new BsonTimestamp())),
+                  NOOP_DOCUMENT_METRICS_UPDATER,
+                  NOOP_TIMER)
+              .indexingFuture;
+
+      indexFuture.get(5, TimeUnit.SECONDS);
+      assertFutureCompletesWithSteadyStateException(future, SteadyStateException.Type.RENAMED);
+      Assert.assertTrue(
+          metricsUpdater
+              .getIndexingMetricsUpdater()
+              .hasRecentUpdateToDeleteConversion(Duration.ofMinutes(30)));
+    }
+
+    @Test
+    public void indexBatch_renameWithoutUpdateMissingFullDocument_doesNotMarkConversion()
+        throws Exception {
+      IndexMetricsUpdater metricsUpdater = newMetricsUpdater();
+      CompletableFuture<Void> future = new CompletableFuture<>();
+      ChangeStreamIndexManager manager = newManager(metricsUpdater, future);
+
+      CompletableFuture<Void> indexFuture =
+          manager.indexBatch(
+                  new ChangeStreamBatch(
+                      toRawBsonDocuments(
+                          List.of(
+                              ChangeStreamUtils.insertEvent(1, MOCK_INDEX_DEFINITION),
+                              ChangeStreamUtils.renameEvent(2),
+                              ChangeStreamUtils.invalidateEvent(3))),
+                      ChangeStreamUtils.POST_BATCH_RESUME_TOKEN,
+                      Optional.of(new BsonTimestamp())),
+                  NOOP_DOCUMENT_METRICS_UPDATER,
+                  NOOP_TIMER)
+              .indexingFuture;
+
+      indexFuture.get(5, TimeUnit.SECONDS);
+      assertFutureCompletesWithSteadyStateException(future, SteadyStateException.Type.RENAMED);
+      Assert.assertFalse(
+          metricsUpdater
+              .getIndexingMetricsUpdater()
+              .hasRecentUpdateToDeleteConversion(Duration.ofMinutes(30)));
+    }
+
+    private static IndexMetricsUpdater newMetricsUpdater() {
+      return IndexMetricsUpdaterBuilder.builder()
+          .metricsFactory(SearchIndex.mockMetricsFactory())
+          .indexMetricsSupplier(IndexMetricsSupplier.mockEmptyIndexMetricsSupplier())
+          .build();
+    }
+
+    private ChangeStreamIndexManager newManager(
+        IndexMetricsUpdater metricsUpdater, CompletableFuture<Void> lifecycleFuture) {
+      return getChangeStreamIndexManagerFactory()
+          .create(
+              MOCK_INDEX_DEFINITION,
+              scheduler(),
+              indexer(),
+              ChangeStreamUtils.PRE_BATCH_RESUME_INFO.getNamespace(),
+              ignoreResumeInfo -> {},
+              metricsUpdater,
+              lifecycleFuture,
+              GenerationIdBuilder.create(),
+              Optional.empty());
+    }
+
+    @Test
     public void testRecordsEventSizesOnDecodingPath() throws Exception {
       // The per-event size metric must be recorded from the decoding task (CLOUDP-353521), not
       // synchronously on the IO/dispatch thread that calls indexBatch. To guard that behavior
