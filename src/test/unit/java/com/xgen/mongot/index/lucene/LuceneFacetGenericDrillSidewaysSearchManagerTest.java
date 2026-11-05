@@ -3,9 +3,15 @@ package com.xgen.mongot.index.lucene;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doCallRealMethod;
+import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.spy;
 import static org.mockito.Mockito.when;
 
+import com.google.common.util.concurrent.Uninterruptibles;
 import com.xgen.mongot.featureflag.FeatureFlags;
 import com.xgen.mongot.index.analyzer.wrapper.LuceneAnalyzer;
 import com.xgen.mongot.index.definition.IndexDefinition;
@@ -20,9 +26,22 @@ import com.xgen.testing.mongot.index.analyzer.AnalyzerRegistryBuilder;
 import com.xgen.testing.mongot.mock.index.SearchIndex;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.IOException;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CompletionException;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicReference;
 import org.apache.lucene.document.Document;
 import org.apache.lucene.document.Field;
 import org.apache.lucene.document.SortedDocValuesField;
@@ -150,6 +169,205 @@ public class LuceneFacetGenericDrillSidewaysSearchManagerTest {
     assertEquals(1, result.facetResults.size());
     assertThat(result.facetResults).containsKey(FACET_1);
     assertThat(result.luceneExhausted).isTrue(); // Should be exhausted with small dataset
+  }
+
+  @Test
+  public void initialSearch_facetFailsWhileAnotherIsRunning_waitsForRunningFacetBeforeThrowing()
+      throws Exception {
+    var executor = spy(Executors.fixedSizeThreadPool("test", 2, new SimpleMeterRegistry()));
+    var submittedFacets = new CopyOnWriteArrayList<Future<?>>();
+    var slowFacetStarted = new CountDownLatch(1);
+    var releaseSlowFacet = new CountDownLatch(1);
+    try {
+      doAnswer(
+              invocation -> {
+                Future<?> facet = (Future<?>) invocation.callRealMethod();
+                submittedFacets.add(facet);
+                return facet;
+              })
+          .when(executor)
+          .submit(any(Callable.class));
+      var failingFacet = mock(MongotDrillSideways.class);
+      when(failingFacet.searchSafe(any(DrillDownQuery.class), any(CollectorManager.class)))
+          .thenAnswer(
+              invocation -> {
+                // Only fail once the other facet is running on the shared searcher.
+                Uninterruptibles.awaitUninterruptibly(slowFacetStarted);
+                throw new IOException("facet failure");
+              });
+      var slowFacet = facetRunningUntil(slowFacetStarted, releaseSlowFacet, new ArrayList<>());
+      // A LinkedHashMap keeps the failing facet first, so it is the first one submitted.
+      this.facetQueries = new LinkedHashMap<>();
+      this.facetQueries.put(FACET_1, drillSidewaysOver(failingFacet));
+      this.facetQueries.put(FACET_2, drillSidewaysOver(slowFacet));
+      var searchManager = concurrentSearchManager(executor);
+
+      var search = new SearchCall(() -> searchManager.initialSearch(this.searcherReference, 10));
+      assertThat(slowFacetStarted.await(10, TimeUnit.SECONDS)).isTrue();
+      // Wait until the failing facet has completed, so the check below runs after its failure.
+      var failedFacet = submittedFacets.get(0);
+      assertThrows(ExecutionException.class, () -> failedFacet.get(10, TimeUnit.SECONDS));
+
+      // The slow facet is still using the searcher, so the failure must not be reported yet.
+      assertThat(search.finishesWithin(500)).isFalse();
+
+      releaseSlowFacet.countDown();
+      assertThat(search.finishesWithin(10_000)).isTrue();
+      assertThat(search.thrown()).isInstanceOf(IOException.class);
+    } finally {
+      releaseSlowFacet.countDown();
+      Executors.shutdownOrFail(executor);
+    }
+  }
+
+  @Test
+  public void initialSearch_callerInterruptedWhileFacetsRun_waitsForFacetsBeforeReturning()
+      throws Exception {
+    var executor = Executors.fixedSizeThreadPool("test", 2, new SimpleMeterRegistry());
+    var facetsStarted = new CountDownLatch(2);
+    var releaseFacets = new CountDownLatch(1);
+    var interruptStatusWhenFacetsExit = new CopyOnWriteArrayList<Boolean>();
+    try {
+      this.facetQueries = new LinkedHashMap<>();
+      this.facetQueries.put(
+          FACET_1,
+          drillSidewaysOver(
+              facetRunningUntil(facetsStarted, releaseFacets, interruptStatusWhenFacetsExit)));
+      this.facetQueries.put(
+          FACET_2,
+          drillSidewaysOver(
+              facetRunningUntil(facetsStarted, releaseFacets, interruptStatusWhenFacetsExit)));
+      var searchManager = concurrentSearchManager(executor);
+      var search = new SearchCall(() -> searchManager.initialSearch(this.searcherReference, 10));
+      assertThat(facetsStarted.await(10, TimeUnit.SECONDS)).isTrue();
+
+      search.interrupt();
+
+      // The facets are still using the searcher, so the search must not return yet.
+      assertThat(search.finishesWithin(500)).isFalse();
+
+      releaseFacets.countDown();
+      assertThat(search.finishesWithin(10_000)).isTrue();
+      assertThat(search.thrown()).isInstanceOf(CompletionException.class);
+      assertThat(search.thrown()).hasCauseThat().isInstanceOf(InterruptedException.class);
+      assertThat(search.interruptStatusWhenDone()).isTrue();
+      // Both facets exited before the search returned, and neither was interrupted.
+      assertThat(interruptStatusWhenFacetsExit).containsExactly(false, false);
+    } finally {
+      releaseFacets.countDown();
+      Executors.shutdownOrFail(executor);
+    }
+  }
+
+  @Test
+  public void initialSearch_submittingAFacetFails_waitsForTheFacetsAlreadySubmitted()
+      throws Exception {
+    var executor = spy(Executors.fixedSizeThreadPool("test", 2, new SimpleMeterRegistry()));
+    var firstFacetStarted = new CountDownLatch(1);
+    var releaseFirstFacet = new CountDownLatch(1);
+    var interruptStatusWhenFacetsExit = new CopyOnWriteArrayList<Boolean>();
+    try {
+      this.facetQueries = new LinkedHashMap<>();
+      this.facetQueries.put(
+          FACET_1,
+          drillSidewaysOver(
+              facetRunningUntil(
+                  firstFacetStarted, releaseFirstFacet, interruptStatusWhenFacetsExit)));
+      this.facetQueries.put(FACET_2, drillSidewaysOver(mock(MongotDrillSideways.class)));
+      // The first facet is submitted normally and the executor rejects the second one.
+      doCallRealMethod()
+          .doThrow(new RejectedExecutionException("rejected"))
+          .when(executor)
+          .submit(any(Callable.class));
+      var searchManager = concurrentSearchManager(executor);
+      var search = new SearchCall(() -> searchManager.initialSearch(this.searcherReference, 10));
+      assertThat(firstFacetStarted.await(10, TimeUnit.SECONDS)).isTrue();
+
+      // The first facet is still using the searcher, so the failure must not be reported yet.
+      assertThat(search.finishesWithin(500)).isFalse();
+
+      releaseFirstFacet.countDown();
+      assertThat(search.finishesWithin(10_000)).isTrue();
+      assertThat(search.thrown()).isInstanceOf(RejectedExecutionException.class);
+      assertThat(interruptStatusWhenFacetsExit).containsExactly(false);
+    } finally {
+      releaseFirstFacet.countDown();
+      Executors.shutdownOrFail(executor);
+    }
+  }
+
+  private LuceneFacetGenericDrillSidewaysSearchManager concurrentSearchManager(
+      NamedExecutorService executor) {
+    return new LuceneFacetGenericDrillSidewaysSearchManager(
+        this.testQuery,
+        this.facetQueries,
+        Optional.empty(),
+        Optional.empty(),
+        Optional.of(executor));
+  }
+
+  private LuceneDrillSideways drillSidewaysOver(MongotDrillSideways drillSideways) {
+    return new LuceneDrillSideways(drillSideways, new DrillDownQuery(null, this.testQuery));
+  }
+
+  /**
+   * A facet that signals it started and then keeps using the searcher until it is released. It
+   * records whether its thread was interrupted by the time it exits. The wait is bounded, so a
+   * failing assertion cannot leave the executor stuck at shutdown.
+   */
+  private MongotDrillSideways facetRunningUntil(
+      CountDownLatch started, CountDownLatch release, List<Boolean> interruptStatusWhenExiting)
+      throws Exception {
+    var drillSideways = mock(MongotDrillSideways.class);
+    when(drillSideways.searchSafe(any(DrillDownQuery.class), any(CollectorManager.class)))
+        .thenAnswer(
+            invocation -> {
+              started.countDown();
+              Uninterruptibles.awaitUninterruptibly(release, 20, TimeUnit.SECONDS);
+              interruptStatusWhenExiting.add(Thread.currentThread().isInterrupted());
+              return this.mockResult;
+            });
+    return drillSideways;
+  }
+
+  /** Runs a search on its own thread, so that a test can interrupt the caller. */
+  private static final class SearchCall {
+    private final CountDownLatch finished = new CountDownLatch(1);
+    private final AtomicReference<Throwable> thrown = new AtomicReference<>();
+    private final AtomicBoolean interruptStatusWhenDone = new AtomicBoolean();
+    private final Thread thread;
+
+    SearchCall(Callable<?> search) {
+      this.thread =
+          new Thread(
+              () -> {
+                try {
+                  search.call();
+                } catch (Throwable t) {
+                  this.thrown.set(t);
+                } finally {
+                  this.interruptStatusWhenDone.set(Thread.currentThread().isInterrupted());
+                  this.finished.countDown();
+                }
+              });
+      this.thread.start();
+    }
+
+    boolean finishesWithin(long millis) throws InterruptedException {
+      return this.finished.await(millis, TimeUnit.MILLISECONDS);
+    }
+
+    void interrupt() {
+      this.thread.interrupt();
+    }
+
+    Throwable thrown() {
+      return this.thrown.get();
+    }
+
+    boolean interruptStatusWhenDone() {
+      return this.interruptStatusWhenDone.get();
+    }
   }
 
   @Theory
