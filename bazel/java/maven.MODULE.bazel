@@ -216,6 +216,12 @@ maven.install(
         ("org.hamcrest", "hamcrest-core", "3.0"),
         ("junit", "junit", "4.13.2"),
         ("org.mockito", "mockito-subclass", "5.18.0"),
+        # mockito-core is transitive via mockito-subclass; tag it testonly so
+        # its objenesis dependency (also testonly) is allowed.
+        ("org.mockito", "mockito-core", "5.18.0"),
+        # Force objenesis (transitive via mockito-core) to 3.6 to address
+        # CVE-2026-116486 / GHSA-743r-26gf-97ff
+        ("org.objenesis", "objenesis", "3.6"),
         ("com.google.truth", "truth", "1.4.5"),
         ("com.googlecode.json-simple", "json-simple", "1.1.1"),
         ("com.puppycrawl.tools", "checkstyle", "12.3.0"),
