@@ -8,6 +8,7 @@ import com.mongodb.MongoCredential.OidcCallback;
 import com.mongodb.ReadConcernLevel;
 import com.mongodb.ReadPreference;
 import com.mongodb.TaggableReadPreference;
+import com.xgen.mongot.metrics.MetricsFactory;
 import com.xgen.mongot.util.Check;
 import com.xgen.mongot.util.Crash;
 import com.xgen.mongot.util.SecretsParser;
@@ -25,11 +26,12 @@ public class ConnectionInfoFactory {
   public static ConnectionInfo getClusterConnectionInfo(
       MongoConnectionConfig config,
       ReadPreference readPreference,
-      OidcCallbackFactory oidcCallbackFactory) {
+      OidcCallbackFactory oidcCallbackFactory,
+      MetricsFactory oidcMetricsFactory) {
     return new ConnectionInfo(
         getClusterConnectionString(config, readPreference),
         getSslContextFactory(config),
-        getOidcCredential(config, oidcCallbackFactory));
+        getOidcCredential(config, oidcCallbackFactory, oidcMetricsFactory));
   }
 
   /**
@@ -39,11 +41,12 @@ public class ConnectionInfoFactory {
   public static ConnectionInfo getSingleHostConnectionInfo(
       MongoConnectionConfig config,
       HostAndPort hostAndPort,
-      OidcCallbackFactory oidcCallbackFactory) {
+      OidcCallbackFactory oidcCallbackFactory,
+      MetricsFactory oidcMetricsFactory) {
     return new ConnectionInfo(
         getSingleHostConnectionString(config, hostAndPort, Optional.empty()),
         getSslContextFactory(config),
-        getOidcCredential(config, oidcCallbackFactory));
+        getOidcCredential(config, oidcCallbackFactory, oidcMetricsFactory));
   }
 
   /**
@@ -58,11 +61,12 @@ public class ConnectionInfoFactory {
       MongoConnectionConfig config,
       HostAndPort hostAndPort,
       ReadPreference readPreference,
-      OidcCallbackFactory oidcCallbackFactory) {
+      OidcCallbackFactory oidcCallbackFactory,
+      MetricsFactory oidcMetricsFactory) {
     return new ConnectionInfo(
         getSingleHostConnectionString(config, hostAndPort, Optional.of(readPreference)),
         getSslContextFactory(config),
-        getOidcCredential(config, oidcCallbackFactory));
+        getOidcCredential(config, oidcCallbackFactory, oidcMetricsFactory));
   }
 
   private static ConnectionString getSingleHostConnectionString(
@@ -197,8 +201,14 @@ public class ConnectionInfoFactory {
    *     supplies the real factory.
    */
   private static Optional<MongoCredential> getOidcCredential(
-      MongoConnectionConfig config, OidcCallbackFactory oidcCallbackFactory) {
-    return config.oidc().map(oidc -> oidcCredentialForCallback(oidcCallbackFactory.create(oidc)));
+      MongoConnectionConfig config,
+      OidcCallbackFactory oidcCallbackFactory,
+      MetricsFactory oidcMetricsFactory) {
+    return config
+        .oidc()
+        .map(
+            oidc ->
+                oidcCredentialForCallback(oidcCallbackFactory.create(oidc, oidcMetricsFactory)));
   }
 
   /** Wraps a driver {@link OidcCallback} into a {@code MONGODB_OIDC} {@link MongoCredential}. */

@@ -79,6 +79,7 @@ java_test_suite(
         "//src/main/java/com/xgen/testing",
         "//src/main/java/com/xgen/testing/mongot/config/provider/community",
         "//src/main/java/com/xgen/testing/mongot/index/definition",
+        "//src/main/java/com/xgen/testing/mongot/metrics",
         "//src/main/java/com/xgen/testing/mongot/mock/index",
         "//src/main/java/com/xgen/testing/util",
         "@maven//:ch_qos_logback_logback_classic",

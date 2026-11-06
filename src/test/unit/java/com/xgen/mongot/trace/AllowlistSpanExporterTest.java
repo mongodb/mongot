@@ -33,6 +33,10 @@ public class AllowlistSpanExporterTest {
                     Attributes.builder()
                         .put("cursorId", 42L)
                         .put("time", "12ms")
+                        .put("endpoint", "https://idp.example.com/token")
+                        .put("outcome", "failure")
+                        .put("errorReason", "timeout")
+                        .put("httpStatus", 401L)
                         .put("query", CANARY + " query payload")
                         .put("credentials", CANARY + " secret")
                         .build())));
@@ -40,8 +44,9 @@ public class AllowlistSpanExporterTest {
     ArgumentCaptor<Collection<SpanData>> captor = ArgumentCaptor.forClass(Collection.class);
     verify(delegate).export(captor.capture());
     SpanData exported = captor.getValue().iterator().next();
-    assertThat(attributeKeys(exported)).containsExactly("cursorId", "time");
-    assertThat(exported.getTotalAttributeCount()).isEqualTo(2);
+    assertThat(attributeKeys(exported))
+        .containsExactly("cursorId", "time", "endpoint", "outcome", "errorReason", "httpStatus");
+    assertThat(exported.getTotalAttributeCount()).isEqualTo(6);
   }
 
   private static SpanData spanWith(Attributes attributes) {

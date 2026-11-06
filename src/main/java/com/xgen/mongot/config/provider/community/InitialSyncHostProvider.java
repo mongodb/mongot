@@ -9,6 +9,7 @@ import com.mongodb.connection.ClusterDescription;
 import com.mongodb.connection.ServerConnectionState;
 import com.mongodb.connection.ServerDescription;
 import com.mongodb.connection.ServerType;
+import com.xgen.mongot.metrics.MetricsFactory;
 import com.xgen.mongot.util.concurrent.Executors;
 import com.xgen.mongot.util.mongodb.ConnectionInfo;
 import com.xgen.mongot.util.mongodb.MongoClientBuilder;
@@ -53,6 +54,9 @@ public class InitialSyncHostProvider implements Closeable {
   // before this provider runs.
   private final OidcCallbackFactory oidcCallbackFactory;
 
+  // Namespace for the OIDC token-fetch metrics the callbacks register.
+  private final MetricsFactory oidcMetricsFactory;
+
   // Long-lived SDAM clients that continuously heartbeat to mongod/mongos.
   private final MongoClient mongodClient;
   private final Optional<MongoClient> mongosClient;
@@ -71,35 +75,33 @@ public class InitialSyncHostProvider implements Closeable {
    *     settings used both to build direct-connect URIs and to create SDAM heartbeat clients
    */
   public InitialSyncHostProvider(
-      SyncSourceConfig communitySyncSourceConfig, MeterRegistry meterRegistry) {
-    this(communitySyncSourceConfig, meterRegistry, OidcCallbackFactory.unsupported());
-  }
-
-  /**
-   * Same as {@link #InitialSyncHostProvider(SyncSourceConfig, MeterRegistry)}, with the {@link
-   * OidcCallbackFactory} used to build token-acquisition callbacks when the config carries an
-   * {@code oidc} block.
-   */
-  public InitialSyncHostProvider(
       SyncSourceConfig communitySyncSourceConfig,
       MeterRegistry meterRegistry,
-      OidcCallbackFactory oidcCallbackFactory) {
+      OidcCallbackFactory oidcCallbackFactory,
+      MetricsFactory oidcMetricsFactory) {
     this.replicaSetConfig = communitySyncSourceConfig.replicaSet();
     this.routerConfig = communitySyncSourceConfig.router();
     this.replicationReadPreference = communitySyncSourceConfig.getReplicationReaderReadPreference();
     this.oidcCallbackFactory = oidcCallbackFactory;
+    this.oidcMetricsFactory = oidcMetricsFactory;
 
     this.mongodClient =
         createSdamClient(
             ConnectionInfoFactory.getClusterConnectionInfo(
-                this.replicaSetConfig, this.replicationReadPreference, this.oidcCallbackFactory),
+                this.replicaSetConfig,
+                this.replicationReadPreference,
+                this.oidcCallbackFactory,
+                this.oidcMetricsFactory),
             meterRegistry);
     this.mongosClient =
         this.routerConfig.map(
             router ->
                 createSdamClient(
                     ConnectionInfoFactory.getClusterConnectionInfo(
-                        router, this.replicationReadPreference, this.oidcCallbackFactory),
+                        router,
+                        this.replicationReadPreference,
+                        this.oidcCallbackFactory,
+                        this.oidcMetricsFactory),
                     meterRegistry));
 
     startDiscovery(meterRegistry);
@@ -110,8 +112,15 @@ public class InitialSyncHostProvider implements Closeable {
       SyncSourceConfig config,
       MongoClient mongodClient,
       Optional<MongoClient> mongosClient,
-      boolean ready) {
-    this(config, mongodClient, mongosClient, ready, OidcCallbackFactory.unsupported());
+      boolean ready,
+      MetricsFactory oidcMetricsFactory) {
+    this(
+        config,
+        mongodClient,
+        mongosClient,
+        ready,
+        OidcCallbackFactory.unsupported(),
+        oidcMetricsFactory);
   }
 
   @VisibleForTesting
@@ -120,11 +129,13 @@ public class InitialSyncHostProvider implements Closeable {
       MongoClient mongodClient,
       Optional<MongoClient> mongosClient,
       boolean ready,
-      OidcCallbackFactory oidcCallbackFactory) {
+      OidcCallbackFactory oidcCallbackFactory,
+      MetricsFactory oidcMetricsFactory) {
     this.replicaSetConfig = config.replicaSet();
     this.routerConfig = config.router();
     this.replicationReadPreference = config.getReplicationReaderReadPreference();
     this.oidcCallbackFactory = oidcCallbackFactory;
+    this.oidcMetricsFactory = oidcMetricsFactory;
     this.mongodClient = mongodClient;
     this.mongosClient = mongosClient;
     this.isReady.set(ready);
@@ -230,9 +241,13 @@ public class InitialSyncHostProvider implements Closeable {
     return Optional.of(
         uriReadPref.isPresent()
             ? ConnectionInfoFactory.getSingleHostConnectionInfo(
-                config, hostAndPort, uriReadPref.get(), this.oidcCallbackFactory)
+                config,
+                hostAndPort,
+                uriReadPref.get(),
+                this.oidcCallbackFactory,
+                this.oidcMetricsFactory)
             : ConnectionInfoFactory.getSingleHostConnectionInfo(
-                config, hostAndPort, this.oidcCallbackFactory));
+                config, hostAndPort, this.oidcCallbackFactory, this.oidcMetricsFactory));
   }
 
   private boolean isHostStillValid(

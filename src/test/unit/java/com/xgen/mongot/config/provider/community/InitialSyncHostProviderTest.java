@@ -17,6 +17,7 @@ import com.mongodb.connection.ServerDescription;
 import com.mongodb.connection.ServerType;
 import com.xgen.mongot.util.mongodb.ConnectionInfo;
 import com.xgen.testing.mongot.config.provider.community.CustomOidcConfigBuilder;
+import com.xgen.testing.mongot.metrics.SimpleMetricsFactory;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.IOException;
 import java.math.BigInteger;
@@ -59,6 +60,8 @@ public class InitialSyncHostProviderTest {
 
   @Mock private MongoClient mongodClient;
   @Mock private MongoClient mongosClient;
+
+  private final SimpleMetricsFactory oidcMetricsFactory = new SimpleMetricsFactory();
 
   private Path passwordFile;
   private Path oidcCaFile;
@@ -192,7 +195,12 @@ public class InitialSyncHostProviderTest {
   @Test
   public void getMongodInitialSyncConnection_returnsEmptyWhenNotReady() {
     var provider =
-        new InitialSyncHostProvider(nonShardedConfig(), this.mongodClient, Optional.empty(), false);
+        new InitialSyncHostProvider(
+            nonShardedConfig(),
+            this.mongodClient,
+            Optional.empty(),
+            false,
+            this.oidcMetricsFactory);
     assertThat(provider.getMongodInitialSyncConnection()).isEmpty();
   }
 
@@ -200,7 +208,8 @@ public class InitialSyncHostProviderTest {
   public void getMongodInitialSyncConnection_returnsEmptyWhenNoHealthyHosts() {
     when(this.mongodClient.getClusterDescription()).thenReturn(replicaSetCluster(List.of()));
     var provider =
-        new InitialSyncHostProvider(nonShardedConfig(), this.mongodClient, Optional.empty(), true);
+        new InitialSyncHostProvider(
+            nonShardedConfig(), this.mongodClient, Optional.empty(), true, this.oidcMetricsFactory);
     assertThat(provider.getMongodInitialSyncConnection()).isEmpty();
   }
 
@@ -209,7 +218,8 @@ public class InitialSyncHostProviderTest {
     when(this.mongodClient.getClusterDescription())
         .thenReturn(replicaSetCluster(List.of(RS_HOST_1)));
     var provider =
-        new InitialSyncHostProvider(nonShardedConfig(), this.mongodClient, Optional.empty(), true);
+        new InitialSyncHostProvider(
+            nonShardedConfig(), this.mongodClient, Optional.empty(), true, this.oidcMetricsFactory);
 
     Optional<ConnectionInfo> result = provider.getMongodInitialSyncConnection();
 
@@ -225,7 +235,8 @@ public class InitialSyncHostProviderTest {
     when(this.mongodClient.getClusterDescription())
         .thenReturn(replicaSetCluster(List.of(RS_HOST_1, RS_HOST_2)));
     var provider =
-        new InitialSyncHostProvider(nonShardedConfig(), this.mongodClient, Optional.empty(), true);
+        new InitialSyncHostProvider(
+            nonShardedConfig(), this.mongodClient, Optional.empty(), true, this.oidcMetricsFactory);
 
     var selectedHosts = new HashSet<String>();
     for (int i = 0; i < 200; i++) {
@@ -243,7 +254,8 @@ public class InitialSyncHostProviderTest {
         .thenReturn(
             replicaSetClusterOf(List.of(secondaryAt(RS_HOST_1, 20), secondaryAt(RS_HOST_2, 5))));
     var provider =
-        new InitialSyncHostProvider(nearestConfig(), this.mongodClient, Optional.empty(), true);
+        new InitialSyncHostProvider(
+            nearestConfig(), this.mongodClient, Optional.empty(), true, this.oidcMetricsFactory);
 
     var selectedHosts = new HashSet<String>();
     for (int i = 0; i < 50; i++) {
@@ -274,7 +286,7 @@ public class InitialSyncHostProviderTest {
     AtomicInteger builds = new AtomicInteger();
     OidcCallbackFactory factory =
         new OidcCallbackFactory(
-            oidc -> {
+            (oidc, metricsFactory) -> {
               builds.incrementAndGet();
               return context -> new OidcCallbackResult("token");
             });
@@ -286,7 +298,8 @@ public class InitialSyncHostProviderTest {
             this.mongodClient,
             Optional.empty(),
             true,
-            factory);
+            factory,
+            this.oidcMetricsFactory);
 
     Optional<ConnectionInfo> result = provider.getMongodInitialSyncConnection();
 
@@ -302,7 +315,8 @@ public class InitialSyncHostProviderTest {
   @Test
   public void getMongosInitialSyncConnection_returnsEmptyForNonShardedDeployment() {
     var provider =
-        new InitialSyncHostProvider(nonShardedConfig(), this.mongodClient, Optional.empty(), true);
+        new InitialSyncHostProvider(
+            nonShardedConfig(), this.mongodClient, Optional.empty(), true, this.oidcMetricsFactory);
     assertThat(provider.getMongosInitialSyncConnection()).isEmpty();
   }
 
@@ -310,7 +324,11 @@ public class InitialSyncHostProviderTest {
   public void getMongosInitialSyncConnection_returnsEmptyWhenNotReady() {
     var provider =
         new InitialSyncHostProvider(
-            shardedConfig(), this.mongodClient, Optional.of(this.mongosClient), false);
+            shardedConfig(),
+            this.mongodClient,
+            Optional.of(this.mongosClient),
+            false,
+            this.oidcMetricsFactory);
     assertThat(provider.getMongosInitialSyncConnection()).isEmpty();
   }
 
@@ -319,7 +337,11 @@ public class InitialSyncHostProviderTest {
     when(this.mongosClient.getClusterDescription()).thenReturn(shardedCluster(List.of()));
     var provider =
         new InitialSyncHostProvider(
-            shardedConfig(), this.mongodClient, Optional.of(this.mongosClient), true);
+            shardedConfig(),
+            this.mongodClient,
+            Optional.of(this.mongosClient),
+            true,
+            this.oidcMetricsFactory);
     assertThat(provider.getMongosInitialSyncConnection()).isEmpty();
   }
 
@@ -329,7 +351,11 @@ public class InitialSyncHostProviderTest {
         .thenReturn(shardedCluster(List.of(MONGOS_HOST)));
     var provider =
         new InitialSyncHostProvider(
-            shardedConfig(), this.mongodClient, Optional.of(this.mongosClient), true);
+            shardedConfig(),
+            this.mongodClient,
+            Optional.of(this.mongosClient),
+            true,
+            this.oidcMetricsFactory);
 
     Optional<ConnectionInfo> result = provider.getMongosInitialSyncConnection();
 
@@ -349,7 +375,8 @@ public class InitialSyncHostProviderTest {
     when(this.mongodClient.getClusterDescription())
         .thenReturn(replicaSetCluster(List.of(RS_HOST_1, RS_HOST_2)));
     var provider =
-        new InitialSyncHostProvider(nonShardedConfig(), this.mongodClient, Optional.empty(), true);
+        new InitialSyncHostProvider(
+            nonShardedConfig(), this.mongodClient, Optional.empty(), true, this.oidcMetricsFactory);
     assertThat(provider.isMongodHostStillValid(RS_HOST_1)).isTrue();
   }
 
@@ -358,7 +385,8 @@ public class InitialSyncHostProviderTest {
     when(this.mongodClient.getClusterDescription())
         .thenReturn(replicaSetCluster(List.of(RS_HOST_2)));
     var provider =
-        new InitialSyncHostProvider(nonShardedConfig(), this.mongodClient, Optional.empty(), true);
+        new InitialSyncHostProvider(
+            nonShardedConfig(), this.mongodClient, Optional.empty(), true, this.oidcMetricsFactory);
     assertThat(provider.isMongodHostStillValid(RS_HOST_1)).isFalse();
   }
 
@@ -366,7 +394,8 @@ public class InitialSyncHostProviderTest {
   public void isMongodHostStillValid_returnsFalseWhenNoHealthyHosts() {
     when(this.mongodClient.getClusterDescription()).thenReturn(replicaSetCluster(List.of()));
     var provider =
-        new InitialSyncHostProvider(nonShardedConfig(), this.mongodClient, Optional.empty(), true);
+        new InitialSyncHostProvider(
+            nonShardedConfig(), this.mongodClient, Optional.empty(), true, this.oidcMetricsFactory);
     assertThat(provider.isMongodHostStillValid(RS_HOST_1)).isFalse();
   }
 
@@ -375,7 +404,8 @@ public class InitialSyncHostProviderTest {
   @Test
   public void isMongosHostStillValid_returnsFalseForNonShardedDeployment() {
     var provider =
-        new InitialSyncHostProvider(nonShardedConfig(), this.mongodClient, Optional.empty(), true);
+        new InitialSyncHostProvider(
+            nonShardedConfig(), this.mongodClient, Optional.empty(), true, this.oidcMetricsFactory);
     assertThat(provider.isMongosHostStillValid(MONGOS_HOST)).isFalse();
   }
 
@@ -385,7 +415,11 @@ public class InitialSyncHostProviderTest {
         .thenReturn(shardedCluster(List.of(MONGOS_HOST)));
     var provider =
         new InitialSyncHostProvider(
-            shardedConfig(), this.mongodClient, Optional.of(this.mongosClient), true);
+            shardedConfig(),
+            this.mongodClient,
+            Optional.of(this.mongosClient),
+            true,
+            this.oidcMetricsFactory);
     assertThat(provider.isMongosHostStillValid(MONGOS_HOST)).isTrue();
   }
 
@@ -395,7 +429,11 @@ public class InitialSyncHostProviderTest {
     when(this.mongosClient.getClusterDescription()).thenReturn(shardedCluster(List.of(other)));
     var provider =
         new InitialSyncHostProvider(
-            shardedConfig(), this.mongodClient, Optional.of(this.mongosClient), true);
+            shardedConfig(),
+            this.mongodClient,
+            Optional.of(this.mongosClient),
+            true,
+            this.oidcMetricsFactory);
     assertThat(provider.isMongosHostStillValid(MONGOS_HOST)).isFalse();
   }
 
@@ -404,7 +442,8 @@ public class InitialSyncHostProviderTest {
   @Test
   public void close_closesMongodClient() {
     var provider =
-        new InitialSyncHostProvider(nonShardedConfig(), this.mongodClient, Optional.empty(), true);
+        new InitialSyncHostProvider(
+            nonShardedConfig(), this.mongodClient, Optional.empty(), true, this.oidcMetricsFactory);
     provider.close();
     verify(this.mongodClient).close();
   }
@@ -413,7 +452,11 @@ public class InitialSyncHostProviderTest {
   public void close_closesMongosClientWhenPresent() {
     var provider =
         new InitialSyncHostProvider(
-            shardedConfig(), this.mongodClient, Optional.of(this.mongosClient), true);
+            shardedConfig(),
+            this.mongodClient,
+            Optional.of(this.mongosClient),
+            true,
+            this.oidcMetricsFactory);
     provider.close();
     verify(this.mongodClient).close();
     verify(this.mongosClient).close();
@@ -426,7 +469,12 @@ public class InitialSyncHostProviderTest {
     when(this.mongodClient.getClusterDescription())
         .thenReturn(replicaSetCluster(List.of(RS_HOST_1)));
     var provider =
-        new InitialSyncHostProvider(nonShardedConfig(), this.mongodClient, Optional.empty(), false);
+        new InitialSyncHostProvider(
+            nonShardedConfig(),
+            this.mongodClient,
+            Optional.empty(),
+            false,
+            this.oidcMetricsFactory);
     assertThat(provider.isReady()).isFalse();
 
     provider.awaitFullTopologyDiscovery();
@@ -442,7 +490,11 @@ public class InitialSyncHostProviderTest {
         .thenReturn(shardedCluster(List.of(MONGOS_HOST)));
     var provider =
         new InitialSyncHostProvider(
-            shardedConfig(), this.mongodClient, Optional.of(this.mongosClient), false);
+            shardedConfig(),
+            this.mongodClient,
+            Optional.of(this.mongosClient),
+            false,
+            this.oidcMetricsFactory);
     assertThat(provider.isReady()).isFalse();
 
     provider.awaitFullTopologyDiscovery();
@@ -470,7 +522,11 @@ public class InitialSyncHostProviderTest {
         .thenReturn(shardedCluster(List.of(MONGOS_HOST)));
     var provider =
         new InitialSyncHostProvider(
-            shardedConfig(), this.mongodClient, Optional.of(this.mongosClient), false);
+            shardedConfig(),
+            this.mongodClient,
+            Optional.of(this.mongosClient),
+            false,
+            this.oidcMetricsFactory);
 
     provider.awaitFullTopologyDiscovery();
 
@@ -493,7 +549,11 @@ public class InitialSyncHostProviderTest {
                     : connectingCluster());
     try (var provider =
         new InitialSyncHostProvider(
-            nonShardedConfig(), this.mongodClient, Optional.empty(), false)) {
+            nonShardedConfig(),
+            this.mongodClient,
+            Optional.empty(),
+            false,
+            this.oidcMetricsFactory)) {
       provider.startDiscovery(new SimpleMeterRegistry());
       assertThat(provider.isReady()).isFalse();
 

@@ -7,10 +7,13 @@ import com.mongodb.MongoCredential.OidcCallback;
 import com.mongodb.MongoCredential.OidcCallbackContext;
 import com.mongodb.MongoCredential.OidcCallbackResult;
 import com.xgen.testing.mongot.config.provider.community.CustomOidcConfigBuilder;
+import com.xgen.testing.mongot.metrics.SimpleMetricsFactory;
 import java.util.concurrent.atomic.AtomicInteger;
 import org.junit.Test;
 
 public class OidcCallbackFactoryTest {
+
+  private final SimpleMetricsFactory metricsFactory = new SimpleMetricsFactory();
 
   private static CustomOidcConfig config(String clientId) {
     return CustomOidcConfigBuilder.builder().clientId(clientId).build();
@@ -45,13 +48,13 @@ public class OidcCallbackFactoryTest {
     var builds = new AtomicInteger();
     var factory =
         new OidcCallbackFactory(
-            config -> {
+            (config, metricsFactory) -> {
               builds.incrementAndGet();
               return newCallback();
             });
 
-    OidcCallback first = factory.create(config("mongot"));
-    OidcCallback second = factory.create(config("mongot"));
+    OidcCallback first = factory.create(config("mongot"), this.metricsFactory);
+    OidcCallback second = factory.create(config("mongot"), this.metricsFactory);
 
     assertThat(second).isSameInstanceAs(first);
     assertThat(builds.get()).isEqualTo(1);
@@ -59,22 +62,22 @@ public class OidcCallbackFactoryTest {
 
   @Test
   public void create_differentConfigs_returnsDifferentCallbacks() {
-    var factory = new OidcCallbackFactory(config -> newCallback());
+    var factory = new OidcCallbackFactory((config, metricsFactory) -> newCallback());
 
-    OidcCallback first = factory.create(config("mongot-a"));
-    OidcCallback second = factory.create(config("mongot-b"));
+    OidcCallback first = factory.create(config("mongot-a"), this.metricsFactory);
+    OidcCallback second = factory.create(config("mongot-b"), this.metricsFactory);
 
     assertThat(second).isNotSameInstanceAs(first);
   }
 
   @Test
   public void create_differentConfigs_builderReceivesEachConfig() {
-    var factory = new OidcCallbackFactory(ConfigCallback::new);
+    var factory = new OidcCallbackFactory((config, metricsFactory) -> new ConfigCallback(config));
     OidcConfig configA = config("mongot-a");
     OidcConfig configB = config("mongot-b");
 
-    var callbackA = (ConfigCallback) factory.create(configA);
-    var callbackB = (ConfigCallback) factory.create(configB);
+    var callbackA = (ConfigCallback) factory.create(configA, this.metricsFactory);
+    var callbackB = (ConfigCallback) factory.create(configB, this.metricsFactory);
 
     assertThat(callbackA.config).isEqualTo(configA);
     assertThat(callbackB.config).isEqualTo(configB);
@@ -85,7 +88,7 @@ public class OidcCallbackFactoryTest {
     var builds = new AtomicInteger();
     var factory =
         new OidcCallbackFactory(
-            config -> {
+            (config, metricsFactory) -> {
               if (builds.incrementAndGet() == 1) {
                 throw new IllegalStateException("transient");
               }
@@ -93,9 +96,9 @@ public class OidcCallbackFactoryTest {
             });
     OidcConfig config = config("mongot");
 
-    assertThrows(IllegalStateException.class, () -> factory.create(config));
-    OidcCallback first = factory.create(config);
-    OidcCallback second = factory.create(config);
+    assertThrows(IllegalStateException.class, () -> factory.create(config, this.metricsFactory));
+    OidcCallback first = factory.create(config, this.metricsFactory);
+    OidcCallback second = factory.create(config, this.metricsFactory);
 
     assertThat(second).isSameInstanceAs(first);
     assertThat(builds.get()).isEqualTo(2);
@@ -106,7 +109,9 @@ public class OidcCallbackFactoryTest {
     var factory = OidcCallbackFactory.unsupported();
 
     IllegalStateException e =
-        assertThrows(IllegalStateException.class, () -> factory.create(config("mongot")));
+        assertThrows(
+            IllegalStateException.class,
+            () -> factory.create(config("mongot"), this.metricsFactory));
 
     assertThat(e).hasMessageThat().contains("no OIDC callback factory is installed");
   }

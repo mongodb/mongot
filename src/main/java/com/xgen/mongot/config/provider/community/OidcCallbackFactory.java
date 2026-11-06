@@ -1,10 +1,11 @@
 package com.xgen.mongot.config.provider.community;
 
 import com.mongodb.MongoCredential.OidcCallback;
+import com.xgen.mongot.metrics.MetricsFactory;
 import java.util.Map;
 import java.util.Objects;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.function.Function;
+import java.util.function.BiFunction;
 
 /**
  * Supplies the driver {@link OidcCallback} that acquires access tokens for a configured {@link
@@ -22,6 +23,10 @@ import java.util.function.Function;
  * <p>One callback instance is shared by every client built from an equal config, so
  * builder-produced callbacks must be thread-safe.
  *
+ * <p>The builder also receives the process-constant {@link MetricsFactory} used to register the
+ * callback's token-fetch metrics; it is the same instance for every config, so memoization stays
+ * keyed on the config alone.
+ *
  * <p>The builder must not return null and must not call {@link #create} on the same factory. If it
  * throws, nothing is cached and the next call builds again. Callbacks are never evicted; the number
  * of distinct configs is small.
@@ -30,10 +35,10 @@ import java.util.function.Function;
  */
 public final class OidcCallbackFactory {
 
-  private final Function<OidcConfig, OidcCallback> builder;
+  private final BiFunction<OidcConfig, MetricsFactory, OidcCallback> builder;
   private final Map<OidcConfig, OidcCallback> callbacks = new ConcurrentHashMap<>();
 
-  public OidcCallbackFactory(Function<OidcConfig, OidcCallback> builder) {
+  public OidcCallbackFactory(BiFunction<OidcConfig, MetricsFactory, OidcCallback> builder) {
     this.builder = Objects.requireNonNull(builder);
   }
 
@@ -44,7 +49,7 @@ public final class OidcCallbackFactory {
    */
   public static OidcCallbackFactory unsupported() {
     return new OidcCallbackFactory(
-        config -> {
+        (config, metricsFactory) -> {
           throw new IllegalStateException(
               "OIDC authentication is not configured for this deployment: no OIDC callback factory"
                   + " is installed");
@@ -52,7 +57,8 @@ public final class OidcCallbackFactory {
   }
 
   /** Returns the callback for the config, building it once per equal config. */
-  public OidcCallback create(OidcConfig config) {
-    return this.callbacks.computeIfAbsent(config, this.builder);
+  public OidcCallback create(OidcConfig config, MetricsFactory metricsFactory) {
+    return this.callbacks.computeIfAbsent(
+        config, cachedConfig -> this.builder.apply(cachedConfig, metricsFactory));
   }
 }

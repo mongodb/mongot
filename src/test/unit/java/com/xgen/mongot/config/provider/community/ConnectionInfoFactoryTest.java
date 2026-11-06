@@ -21,6 +21,7 @@ import com.xgen.mongot.util.mongodb.Databases;
 import com.xgen.mongot.util.mongodb.MongoClientBuilder;
 import com.xgen.mongot.util.mongodb.SslContextFactory;
 import com.xgen.testing.mongot.config.provider.community.CustomOidcConfigBuilder;
+import com.xgen.testing.mongot.metrics.SimpleMetricsFactory;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.IOException;
 import java.math.BigInteger;
@@ -144,6 +145,8 @@ public class ConnectionInfoFactoryTest {
   /** For tests that don't use OIDC: any call to {@code create} fails. */
   private static final OidcCallbackFactory NO_OIDC = OidcCallbackFactory.unsupported();
 
+  private final SimpleMetricsFactory oidcMetricsFactory = new SimpleMetricsFactory();
+
   private static final TlsConfig TLS_ENABLED =
       new TlsConfig(true, Optional.empty(), Optional.empty(), Optional.empty());
 
@@ -216,7 +219,8 @@ public class ConnectionInfoFactoryTest {
       ReplicaSetConfig config = replicaSetConfig("testuser", passwordFile, TLS_DISABLED);
 
       ConnectionInfo info =
-          ConnectionInfoFactory.getClusterConnectionInfo(config, SECONDARY_PREFERRED_RP, NO_OIDC);
+          ConnectionInfoFactory.getClusterConnectionInfo(
+              config, SECONDARY_PREFERRED_RP, NO_OIDC, this.oidcMetricsFactory);
 
       ConnectionString cs = new ConnectionString(info.uri().getConnectionString());
       assertThat(cs.getHosts()).containsExactly("localhost:27017", "localhost:27018");
@@ -242,7 +246,8 @@ public class ConnectionInfoFactoryTest {
       ReplicaSetConfig config = replicaSetConfig("u", passwordFile, TLS_ENABLED);
 
       ConnectionInfo info =
-          ConnectionInfoFactory.getClusterConnectionInfo(config, SECONDARY_PREFERRED_RP, NO_OIDC);
+          ConnectionInfoFactory.getClusterConnectionInfo(
+              config, SECONDARY_PREFERRED_RP, NO_OIDC, this.oidcMetricsFactory);
 
       ConnectionString cs = new ConnectionString(info.uri().getConnectionString());
       assertThat(cs.getReadConcern()).isEqualTo(ReadConcern.MAJORITY);
@@ -259,7 +264,8 @@ public class ConnectionInfoFactoryTest {
       RouterConfig config = routerConfig("u", passwordFile, TLS_DISABLED);
 
       ConnectionInfo info =
-          ConnectionInfoFactory.getClusterConnectionInfo(config, PRIMARY_RP, NO_OIDC);
+          ConnectionInfoFactory.getClusterConnectionInfo(
+              config, PRIMARY_RP, NO_OIDC, this.oidcMetricsFactory);
 
       ConnectionString cs = new ConnectionString(info.uri().getConnectionString());
       assertThat(cs.getReadPreference()).isEqualTo(ReadPreference.primary());
@@ -276,7 +282,8 @@ public class ConnectionInfoFactoryTest {
       RouterConfig config = routerConfig("u", passwordFile, TLS_DISABLED);
 
       ConnectionInfo info =
-          ConnectionInfoFactory.getSingleHostConnectionInfo(config, HOSTS.get(0), NO_OIDC);
+          ConnectionInfoFactory.getSingleHostConnectionInfo(
+              config, HOSTS.get(0), NO_OIDC, this.oidcMetricsFactory);
 
       ConnectionString cs = new ConnectionString(info.uri().getConnectionString());
       assertThat(cs.getHosts()).containsExactly("localhost:27017");
@@ -297,7 +304,7 @@ public class ConnectionInfoFactoryTest {
         AssertionError.class,
         () ->
             ConnectionInfoFactory.getClusterConnectionInfo(
-                config, SECONDARY_PREFERRED_RP, NO_OIDC));
+                config, SECONDARY_PREFERRED_RP, NO_OIDC, this.oidcMetricsFactory));
   }
 
   @Test
@@ -308,7 +315,9 @@ public class ConnectionInfoFactoryTest {
 
     assertThrows(
         AssertionError.class,
-        () -> ConnectionInfoFactory.getSingleHostConnectionInfo(config, HOSTS.get(0), NO_OIDC));
+        () ->
+            ConnectionInfoFactory.getSingleHostConnectionInfo(
+                config, HOSTS.get(0), NO_OIDC, this.oidcMetricsFactory));
   }
 
   @Test
@@ -327,7 +336,7 @@ public class ConnectionInfoFactoryTest {
             IllegalArgumentException.class,
             () ->
                 ConnectionInfoFactory.getClusterConnectionInfo(
-                    config, SECONDARY_PREFERRED_RP, NO_OIDC));
+                    config, SECONDARY_PREFERRED_RP, NO_OIDC, this.oidcMetricsFactory));
 
     assertThat(e).hasMessageThat().contains("caFile must be set within x509 config");
   }
@@ -340,7 +349,8 @@ public class ConnectionInfoFactoryTest {
       ReplicaSetConfig config = replicaSetConfig("testuser", passwordFile, TLS_DISABLED);
 
       ConnectionInfo info =
-          ConnectionInfoFactory.getSingleHostConnectionInfo(config, HOSTS.get(0), NO_OIDC);
+          ConnectionInfoFactory.getSingleHostConnectionInfo(
+              config, HOSTS.get(0), NO_OIDC, this.oidcMetricsFactory);
 
       ConnectionString cs = new ConnectionString(info.uri().getConnectionString());
       assertThat(cs.getHosts()).hasSize(1);
@@ -367,7 +377,8 @@ public class ConnectionInfoFactoryTest {
       ReplicaSetConfig config = replicaSetConfig(oneHost, "u", passwordFile, TLS_DISABLED);
 
       ConnectionInfo info =
-          ConnectionInfoFactory.getSingleHostConnectionInfo(config, oneHost.get(0), NO_OIDC);
+          ConnectionInfoFactory.getSingleHostConnectionInfo(
+              config, oneHost.get(0), NO_OIDC, this.oidcMetricsFactory);
 
       ConnectionString cs = new ConnectionString(info.uri().getConnectionString());
       assertThat(cs.getHosts()).containsExactly("sync.example:27019");
@@ -387,7 +398,7 @@ public class ConnectionInfoFactoryTest {
 
       ConnectionInfo info =
           ConnectionInfoFactory.getSingleHostConnectionInfo(
-              config, HOSTS.get(0), ReadPreference.secondary(), NO_OIDC);
+              config, HOSTS.get(0), ReadPreference.secondary(), NO_OIDC, this.oidcMetricsFactory);
 
       String uri = info.uri().getConnectionString();
       assertThat(uri).contains("readPreference=secondary");
@@ -409,7 +420,7 @@ public class ConnectionInfoFactoryTest {
 
       ConnectionInfo info =
           ConnectionInfoFactory.getSingleHostConnectionInfo(
-              config, HOSTS.get(0), rpWithTags, NO_OIDC);
+              config, HOSTS.get(0), rpWithTags, NO_OIDC, this.oidcMetricsFactory);
 
       String uri = info.uri().getConnectionString();
       assertThat(uri).contains("readPreference=secondary");
@@ -433,7 +444,8 @@ public class ConnectionInfoFactoryTest {
                   new TagSet(List.of(new Tag("dc", "west")))));
 
       ConnectionInfo info =
-          ConnectionInfoFactory.getClusterConnectionInfo(config, rpWithTags, NO_OIDC);
+          ConnectionInfoFactory.getClusterConnectionInfo(
+              config, rpWithTags, NO_OIDC, this.oidcMetricsFactory);
 
       String uri = info.uri().getConnectionString();
       assertThat(uri).contains("readPreference=nearest");
@@ -455,7 +467,8 @@ public class ConnectionInfoFactoryTest {
           ReadPreference.nearest(List.of(new TagSet(List.of(new Tag("dc", "east coast")))));
 
       ConnectionInfo infoWithSpace =
-          ConnectionInfoFactory.getClusterConnectionInfo(config, rpWithSpace, NO_OIDC);
+          ConnectionInfoFactory.getClusterConnectionInfo(
+              config, rpWithSpace, NO_OIDC, this.oidcMetricsFactory);
       assertThat(infoWithSpace.uri().getConnectionString())
           .contains("readPreferenceTags=dc:east+coast");
 
@@ -463,7 +476,8 @@ public class ConnectionInfoFactoryTest {
           ReadPreference.nearest(List.of(new TagSet(List.of(new Tag("key+name", "value")))));
 
       ConnectionInfo infoWithPlus =
-          ConnectionInfoFactory.getClusterConnectionInfo(config, rpWithPlus, NO_OIDC);
+          ConnectionInfoFactory.getClusterConnectionInfo(
+              config, rpWithPlus, NO_OIDC, this.oidcMetricsFactory);
 
       assertThat(infoWithPlus.uri().getConnectionString())
           .contains("readPreferenceTags=key%2Bname:value");
@@ -482,7 +496,8 @@ public class ConnectionInfoFactoryTest {
       ReplicaSetConfig config = replicaSetConfig(scram);
 
       ConnectionInfo info =
-          ConnectionInfoFactory.getSingleHostConnectionInfo(config, HOSTS.get(0), NO_OIDC);
+          ConnectionInfoFactory.getSingleHostConnectionInfo(
+              config, HOSTS.get(0), NO_OIDC, this.oidcMetricsFactory);
 
       ConnectionString cs = new ConnectionString(info.uri().getConnectionString());
       assertThat(cs.getCredential()).isNotNull();
@@ -509,7 +524,8 @@ public class ConnectionInfoFactoryTest {
       ReplicaSetConfig config = replicaSetConfig(scram);
 
       ConnectionInfo info =
-          ConnectionInfoFactory.getSingleHostConnectionInfo(config, HOSTS.get(0), NO_OIDC);
+          ConnectionInfoFactory.getSingleHostConnectionInfo(
+              config, HOSTS.get(0), NO_OIDC, this.oidcMetricsFactory);
 
       ConnectionString cs = new ConnectionString(info.uri().getConnectionString());
       assertThat(cs.getCredential()).isNotNull();
@@ -582,7 +598,8 @@ public class ConnectionInfoFactoryTest {
       ReplicaSetConfig config = replicaSetConfigSrv("testuser", passwordFile, TLS_DISABLED);
 
       ConnectionInfo info =
-          ConnectionInfoFactory.getClusterConnectionInfo(config, SECONDARY_PREFERRED_RP, NO_OIDC);
+          ConnectionInfoFactory.getClusterConnectionInfo(
+              config, SECONDARY_PREFERRED_RP, NO_OIDC, this.oidcMetricsFactory);
 
       ConnectionString cs = new ConnectionString(info.uri().getConnectionString());
       assertThat(cs.getHosts()).containsExactly(SRV_HOST);
@@ -621,7 +638,10 @@ public class ConnectionInfoFactoryTest {
 
     ConnectionInfo info =
         ConnectionInfoFactory.getClusterConnectionInfo(
-            config, SECONDARY_PREFERRED_RP, new OidcCallbackFactory(oidc -> noopCallback()));
+            config,
+            SECONDARY_PREFERRED_RP,
+            new OidcCallbackFactory((oidc, metricsFactory) -> noopCallback()),
+            this.oidcMetricsFactory);
 
     String uri = info.uri().getConnectionString();
     assertThat(uri).contains("authMechanism=MONGODB-OIDC");
@@ -643,7 +663,10 @@ public class ConnectionInfoFactoryTest {
 
     ConnectionInfo info =
         ConnectionInfoFactory.getSingleHostConnectionInfo(
-            config, HOSTS.get(0), new OidcCallbackFactory(oidc -> noopCallback()));
+            config,
+            HOSTS.get(0),
+            new OidcCallbackFactory((oidc, metricsFactory) -> noopCallback()),
+            this.oidcMetricsFactory);
 
     String uri = info.uri().getConnectionString();
     assertThat(uri).contains("authMechanism=MONGODB-OIDC");
@@ -658,7 +681,10 @@ public class ConnectionInfoFactoryTest {
 
     ConnectionInfo info =
         ConnectionInfoFactory.getClusterConnectionInfo(
-            config, SECONDARY_PREFERRED_RP, new OidcCallbackFactory(oidc -> callback));
+            config,
+            SECONDARY_PREFERRED_RP,
+            new OidcCallbackFactory((oidc, metricsFactory) -> callback),
+            this.oidcMetricsFactory);
 
     assertThat(info.oidcCredential()).isPresent();
     MongoCredential credential = info.oidcCredential().get();
@@ -675,7 +701,10 @@ public class ConnectionInfoFactoryTest {
     ReplicaSetConfig config = replicaSetConfig(oidcConfig(oidcTls()));
     ConnectionInfo info =
         ConnectionInfoFactory.getClusterConnectionInfo(
-            config, SECONDARY_PREFERRED_RP, new OidcCallbackFactory(oidc -> callback));
+            config,
+            SECONDARY_PREFERRED_RP,
+            new OidcCallbackFactory((oidc, metricsFactory) -> callback),
+            this.oidcMetricsFactory);
 
     try (MongoClient client =
         MongoClientBuilder.buildNonReplicationWithDefaults(
@@ -695,7 +724,7 @@ public class ConnectionInfoFactoryTest {
     // A new callback instance per build, so equality only holds if the factory caches by config.
     var factory =
         new OidcCallbackFactory(
-            oidc ->
+            (oidc, metricsFactory) ->
                 new OidcCallback() {
                   @Override
                   public OidcCallbackResult onRequest(OidcCallbackContext context) {
@@ -705,9 +734,11 @@ public class ConnectionInfoFactoryTest {
     ReplicaSetConfig config = replicaSetConfig(oidcConfig(oidcTls()));
 
     ConnectionInfo first =
-        ConnectionInfoFactory.getClusterConnectionInfo(config, SECONDARY_PREFERRED_RP, factory);
+        ConnectionInfoFactory.getClusterConnectionInfo(
+            config, SECONDARY_PREFERRED_RP, factory, this.oidcMetricsFactory);
     ConnectionInfo second =
-        ConnectionInfoFactory.getClusterConnectionInfo(config, SECONDARY_PREFERRED_RP, factory);
+        ConnectionInfoFactory.getClusterConnectionInfo(
+            config, SECONDARY_PREFERRED_RP, factory, this.oidcMetricsFactory);
 
     assertThat(second.oidcCredential()).isEqualTo(first.oidcCredential());
   }
@@ -718,7 +749,10 @@ public class ConnectionInfoFactoryTest {
 
     ConnectionInfo info =
         ConnectionInfoFactory.getSingleHostConnectionInfo(
-            config, HOSTS.get(0), new OidcCallbackFactory(oidc -> noopCallback()));
+            config,
+            HOSTS.get(0),
+            new OidcCallbackFactory((oidc, metricsFactory) -> noopCallback()),
+            this.oidcMetricsFactory);
 
     String uri = info.uri().getConnectionString();
     assertThat(uri).contains("directConnection=true");
@@ -734,7 +768,10 @@ public class ConnectionInfoFactoryTest {
 
     ConnectionInfo info =
         ConnectionInfoFactory.getClusterConnectionInfo(
-            config, SECONDARY_PREFERRED_RP, new OidcCallbackFactory(oidc -> noopCallback()));
+            config,
+            SECONDARY_PREFERRED_RP,
+            new OidcCallbackFactory((oidc, metricsFactory) -> noopCallback()),
+            this.oidcMetricsFactory);
 
     assertThat(info.sslContextFactory()).isPresent();
   }
@@ -748,7 +785,10 @@ public class ConnectionInfoFactoryTest {
 
     ConnectionInfo info =
         ConnectionInfoFactory.getClusterConnectionInfo(
-            config, SECONDARY_PREFERRED_RP, new OidcCallbackFactory(oidc -> noopCallback()));
+            config,
+            SECONDARY_PREFERRED_RP,
+            new OidcCallbackFactory((oidc, metricsFactory) -> noopCallback()),
+            this.oidcMetricsFactory);
 
     assertThat(info.sslContextFactory()).isPresent();
     assertThat(info.sslContextFactory().get().getJavaContext()).isNotNull();
@@ -760,14 +800,15 @@ public class ConnectionInfoFactoryTest {
     AtomicInteger createCount = new AtomicInteger();
     OidcCallbackFactory factory =
         new OidcCallbackFactory(
-            oidc -> {
+            (oidc, metricsFactory) -> {
               createCount.incrementAndGet();
               return noopCallback();
             });
     ReplicaSetConfig config = replicaSetConfig(oidcConfig(oidcTls()));
 
     ConnectionInfo info =
-        ConnectionInfoFactory.getClusterConnectionInfo(config, SECONDARY_PREFERRED_RP, factory);
+        ConnectionInfoFactory.getClusterConnectionInfo(
+            config, SECONDARY_PREFERRED_RP, factory, this.oidcMetricsFactory);
 
     assertThat(info.uri().getConnectionString()).isNotEmpty();
     assertThat(info.oidcCredential()).isPresent();
@@ -779,14 +820,15 @@ public class ConnectionInfoFactoryTest {
     AtomicInteger createCount = new AtomicInteger();
     OidcCallbackFactory factory =
         new OidcCallbackFactory(
-            oidc -> {
+            (oidc, metricsFactory) -> {
               createCount.incrementAndGet();
               return noopCallback();
             });
     ReplicaSetConfig config = replicaSetConfig(oidcConfig(oidcTls()));
 
     ConnectionInfo info =
-        ConnectionInfoFactory.getSingleHostConnectionInfo(config, HOSTS.get(0), factory);
+        ConnectionInfoFactory.getSingleHostConnectionInfo(
+            config, HOSTS.get(0), factory, this.oidcMetricsFactory);
 
     assertThat(info.uri().getConnectionString()).isNotEmpty();
     assertThat(info.oidcCredential()).isPresent();
@@ -802,7 +844,7 @@ public class ConnectionInfoFactoryTest {
             IllegalStateException.class,
             () ->
                 ConnectionInfoFactory.getClusterConnectionInfo(
-                    config, SECONDARY_PREFERRED_RP, NO_OIDC));
+                    config, SECONDARY_PREFERRED_RP, NO_OIDC, this.oidcMetricsFactory));
 
     assertThat(e).hasMessageThat().contains("no OIDC callback factory is installed");
   }

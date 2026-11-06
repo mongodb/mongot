@@ -29,7 +29,14 @@ public final class AllowlistSpanExporter implements SpanExporter {
           "num search results",
           "num vector results",
           "time",
-          "toggleTrace");
+          "toggleTrace",
+          // OIDC token-fetch span (enterprise): endpoint is the IdP URL with query parameters
+          // stripped at the call site, since those can hold credentials; the rest are
+          // classifications.
+          "endpoint",
+          "outcome",
+          "errorReason",
+          "httpStatus");
 
   private final SpanExporter delegate;
 
