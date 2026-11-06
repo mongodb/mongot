@@ -22,6 +22,7 @@ java_library(
         "GetMoreCommand.java",
         "GetMoreResponse.java",
         "InstrumentedConnectionPoolListenerFactory.java",
+        "InstrumentedServerListenerFactory.java",
         "KillCursorsCommand.java",
         "MongoClientBuilder.java",
         "MongoCredentials.java",

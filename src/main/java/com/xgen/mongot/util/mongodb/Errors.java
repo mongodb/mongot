@@ -22,6 +22,7 @@ public class Errors {
   }
 
   public static final Error BAD_VALUE = new Error(2, "BadValue");
+  public static final Error USER_NOT_FOUND = new Error(11, "UserNotFound");
   public static final Error UNAUTHORIZED = new Error(13, "Unauthorized");
   public static final Error AUTHENTICATION_FAILED = new Error(18, "AuthenticationFailed");
   public static final Error NAMESPACE_NOT_FOUND = new Error(26, "NamespaceNotFound");
@@ -143,6 +144,7 @@ public class Errors {
 
   public static final Set<Integer> INVALID_AUTHENTICATION_ERROR_CODES =
       Set.of(
+          Errors.USER_NOT_FOUND.code,
           Errors.UNAUTHORIZED.code,
           Errors.AUTHENTICATION_FAILED.code,
           Errors.AUTH_SCHEMA_INCOMPATIBLE.code,

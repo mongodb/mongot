@@ -36,6 +36,7 @@ public class MongoClientBuilder {
   private final Counter successfulDynamicLinkingCounter;
   private final Counter failedDynamicLinkingCounter;
   private final InstrumentedConnectionPoolListenerFactory connectionPoolListenerFactory;
+  private final InstrumentedServerListenerFactory serverListenerFactory;
   private Optional<SslContextFactory> sslContextFactory;
   private Optional<String> applicationName;
   private Optional<Integer> maxConnections;
@@ -59,6 +60,8 @@ public class MongoClientBuilder {
         metricsFactory.counter(MongodbClientMeterData.FAILED_DYNAMIC_LINKING, METRIC_TAGS);
     this.connectionPoolListenerFactory =
         new InstrumentedConnectionPoolListenerFactory(metricsNamespacePrefix, meterRegistry);
+    this.serverListenerFactory =
+        new InstrumentedServerListenerFactory(metricsNamespacePrefix, meterRegistry);
     this.sslContextFactory = Optional.empty();
     this.applicationName = Optional.empty();
     this.maxConnections = Optional.empty();
@@ -302,15 +305,20 @@ public class MongoClientBuilder {
           this.localThresholdMs.ifPresent(ms -> builder.localThreshold(ms, TimeUnit.MILLISECONDS));
         });
 
-    if (this.heartbeatFrequencyMs.isPresent() || this.minHeartbeatFrequencyMs.isPresent()) {
-      settings.applyToServerSettings(
-          b -> {
-            this.heartbeatFrequencyMs.ifPresent(
-                ms -> b.heartbeatFrequency(ms, TimeUnit.MILLISECONDS));
-            this.minHeartbeatFrequencyMs.ifPresent(
-                ms -> b.minHeartbeatFrequency(ms, TimeUnit.MILLISECONDS));
-          });
-    }
+    Optional<MongoCredential> effectiveCredential =
+        this.oidcCredential.or(() -> Optional.ofNullable(this.connectionString.getCredential()));
+    settings.applyToServerSettings(
+        b -> {
+          this.heartbeatFrequencyMs.ifPresent(
+              ms -> b.heartbeatFrequency(ms, TimeUnit.MILLISECONDS));
+          this.minHeartbeatFrequencyMs.ifPresent(
+              ms -> b.minHeartbeatFrequency(ms, TimeUnit.MILLISECONDS));
+          effectiveCredential.ifPresent(
+              c ->
+                  b.addServerListener(
+                      this.serverListenerFactory.createFor(
+                          this.applicationName.orElse("unnamed"), c)));
+        });
 
     if (replicationClient) {
       // Settings for replication clients.

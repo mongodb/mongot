@@ -456,4 +456,37 @@ public class MongoClientBuilderTest {
 
     client.close();
   }
+
+  @Test
+  public void testServerMonitorListenerAddedForConnectionStringCredential() {
+    var settings =
+        MongoClientBuilder.builder(
+                new ConnectionString("mongodb://localhost:27017/?authMechanism=MONGODB-X509"),
+                new SimpleMeterRegistry())
+            .buildSettings(ReadConcern.MAJORITY);
+
+    assertEquals(1, settings.getServerSettings().getServerListeners().size());
+  }
+
+  @Test
+  public void testServerMonitorListenerAddedForOidcCredential() {
+    var settings =
+        MongoClientBuilder.builder(
+                new ConnectionString("mongodb://localhost:27017/?authMechanism=MONGODB-OIDC"),
+                new SimpleMeterRegistry())
+            .oidcCredential(Optional.of(oidcCredentialForTesting()))
+            .buildSettings(ReadConcern.MAJORITY);
+
+    assertEquals(1, settings.getServerSettings().getServerListeners().size());
+  }
+
+  @Test
+  public void testNoServerMonitorListenerWithoutCredential() {
+    var settings =
+        MongoClientBuilder.builder(
+                new ConnectionString("mongodb://localhost:27017"), new SimpleMeterRegistry())
+            .buildSettings(ReadConcern.MAJORITY);
+
+    assertEquals(0, settings.getServerSettings().getServerListeners().size());
+  }
 }

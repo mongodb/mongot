@@ -12,6 +12,7 @@ java_test_suite(
         "FindCommandResponseTest.java",
         "GetMoreResponseTest.java",
         "InstrumentedConnectionPoolListenerFactoryTest.java",
+        "InstrumentedServerListenerFactoryTest.java",
         "MongoClientBuilderTest.java",
         "MongoCredentialsTest.java",
         "MongoDbMetadataClientTest.java",
