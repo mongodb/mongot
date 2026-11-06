@@ -5,6 +5,7 @@ import com.mongodb.client.MongoClient;
 import com.xgen.mongot.catalogservice.schema.AuthoritativeIndexKey;
 import com.xgen.mongot.catalogservice.schema.IndexEntry;
 import com.xgen.mongot.index.definition.IndexDefinition;
+import com.xgen.mongot.metrics.MetricsFactory;
 import com.xgen.mongot.util.bson.parser.BsonDocumentParser;
 import com.xgen.mongot.util.bson.parser.BsonParseException;
 import java.util.List;
@@ -115,14 +116,16 @@ public class DefaultAuthoritativeIndexCatalog implements AuthoritativeIndexCatal
     }
   }
 
-  public static DefaultAuthoritativeIndexCatalog create(MongoClient client) {
-    return new DefaultAuthoritativeIndexCatalog(new MetadataClient<>(client, COLLECTION_NAME));
+  public static DefaultAuthoritativeIndexCatalog create(
+      MongoClient client, MetricsFactory metricsFactory) {
+    return new DefaultAuthoritativeIndexCatalog(
+        new MetadataClient<>(client, COLLECTION_NAME, metricsFactory));
   }
 
   @VisibleForTesting
   static DefaultAuthoritativeIndexCatalog createForTesting(
-      MongoClient client, String databaseName) {
+      MongoClient client, String databaseName, MetricsFactory metricsFactory) {
     return new DefaultAuthoritativeIndexCatalog(
-        new MetadataClient<>(client, databaseName, COLLECTION_NAME));
+        new MetadataClient<>(client, databaseName, COLLECTION_NAME, metricsFactory));
   }
 }

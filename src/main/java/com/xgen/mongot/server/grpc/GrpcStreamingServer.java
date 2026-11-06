@@ -97,7 +97,8 @@ public class GrpcStreamingServer implements CommandServer {
         configManager,
         catalogAccessGuard,
         internalListAllIndexesForTesting,
-        indexDefinitionConfig);
+        indexDefinitionConfig,
+        meterRegistry);
 
     return create(
         address,

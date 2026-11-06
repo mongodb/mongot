@@ -2,13 +2,18 @@ package com.xgen.mongot.catalogservice;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.mongodb.client.MongoClient;
+import com.xgen.mongot.metrics.MetricsFactory;
 import com.xgen.mongot.util.mongodb.MongoClientBuilder;
 import com.xgen.mongot.util.mongodb.SyncSourceConfig;
 import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 
 public class DefaultMetadataService implements MetadataService {
 
   private static final String MONGO_CLIENT_DESCRIPTION = "mongot metadata service";
+
+  /** Namespace of the metrics recorded by the metadata collections' {@link MetadataClient}s. */
+  @VisibleForTesting static final String METRICS_NAMESPACE = "metadataService";
 
   private final MongoClient mongoClient;
   private final AuthoritativeIndexCatalog authoritativeIndexCatalog;
@@ -49,11 +54,13 @@ public class DefaultMetadataService implements MetadataService {
 
   @VisibleForTesting
   public static MetadataService createForTesting(MongoClient client, String databaseName) {
+    MetricsFactory metricsFactory =
+        new MetricsFactory(METRICS_NAMESPACE, new SimpleMeterRegistry());
     return new DefaultMetadataService(
         client,
-        DefaultAuthoritativeIndexCatalog.createForTesting(client, databaseName),
-        DefaultIndexStats.createForTesting(client, databaseName),
-        DefaultServerState.createForTesting(client, databaseName));
+        DefaultAuthoritativeIndexCatalog.createForTesting(client, databaseName, metricsFactory),
+        DefaultIndexStats.createForTesting(client, databaseName, metricsFactory),
+        DefaultServerState.createForTesting(client, databaseName, metricsFactory));
   }
 
   public static MetadataService create(
@@ -62,11 +69,12 @@ public class DefaultMetadataService implements MetadataService {
     MongoClient client =
         MongoClientBuilder.buildClusterReadWriteClient(
             syncSourceConfig, MONGO_CLIENT_DESCRIPTION, meterRegistry);
+    MetricsFactory metricsFactory = new MetricsFactory(METRICS_NAMESPACE, meterRegistry);
 
     return new DefaultMetadataService(
         client,
-        DefaultAuthoritativeIndexCatalog.create(client),
-        DefaultIndexStats.create(client),
-        DefaultServerState.create(client));
+        DefaultAuthoritativeIndexCatalog.create(client, metricsFactory),
+        DefaultIndexStats.create(client, metricsFactory),
+        DefaultServerState.create(client, metricsFactory));
   }
 }

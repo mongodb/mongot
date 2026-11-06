@@ -3,11 +3,13 @@ load("//bazel/java:package.bzl", "java_library")
 java_library(
     name = "aic",
     srcs = [
+        "AicCommandMetrics.java",
         "AicCreateSearchIndexesCommand.java",
         "AicDropSearchIndexCommand.java",
         "AicListSearchIndexesCommand.java",
         "AicManageSearchIndexCommandFactory.java",
         "AicUpdateSearchIndexCommand.java",
+        "InstrumentedAicCommand.java",
     ],
     visibility = ["//:__subpackages__"],
     exports = [
@@ -23,6 +25,7 @@ java_library(
         "//src/main/java/com/xgen/mongot/config/util",
         "//src/main/java/com/xgen/mongot/index/definition",
         "//src/main/java/com/xgen/mongot/index/definition/config",
+        "//src/main/java/com/xgen/mongot/metrics",
         "//src/main/java/com/xgen/mongot/server/command",
         "//src/main/java/com/xgen/mongot/server/command/management",
         "//src/main/java/com/xgen/mongot/server/command/management/definition",
@@ -32,6 +35,9 @@ java_library(
         "//src/main/java/com/xgen/mongot/util",
         "//src/main/java/com/xgen/mongot/util/bson/parser",
         "//src/main/java/com/xgen/mongot/util/mongodb",
+        "//src/proto/searchenvoy:searchenvoy_java_proto",
+        "@maven//:com_google_guava_guava",
+        "@maven//:io_micrometer_micrometer_core",
         "@maven//:org_mongodb_bson",
         "@maven//:org_mongodb_mongodb_driver_core",
         "@maven//:org_slf4j_slf4j_api",

@@ -132,7 +132,8 @@ public class SearchCommandsRegister {
       CachedIndexInfoProvider cachedIndexInfoProvider,
       CatalogAccessGuard catalogAccessGuard,
       boolean internalListAllIndexesForTesting,
-      IndexDefinitionConfig indexDefinitionConfig) {
+      IndexDefinitionConfig indexDefinitionConfig,
+      MeterRegistry meterRegistry) {
     var registrationCommand = registrationMode.getRegistrationCommand(commandRegistry);
     var indexManagement =
         new AicManageSearchIndexCommandFactory(
@@ -140,7 +141,8 @@ public class SearchCommandsRegister {
             cachedIndexInfoProvider,
             catalogAccessGuard,
             internalListAllIndexesForTesting,
-            indexDefinitionConfig);
+            indexDefinitionConfig,
+            meterRegistry);
 
     registrationCommand.register(ManageSearchIndexCommandDefinition.NAME, indexManagement, false);
   }
