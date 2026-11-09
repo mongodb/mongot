@@ -1,5 +1,6 @@
 package com.xgen.mongot.index.lucene.directory;
 
+import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertEquals;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.ArgumentMatchers.eq;
@@ -12,10 +13,23 @@ import static org.mockito.Mockito.when;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.BiFunction;
+import org.apache.lucene.analysis.standard.StandardAnalyzer;
+import org.apache.lucene.document.Document;
+import org.apache.lucene.document.Field.Store;
+import org.apache.lucene.document.KnnFloatVectorField;
+import org.apache.lucene.document.SortedDocValuesField;
+import org.apache.lucene.document.StringField;
+import org.apache.lucene.document.TextField;
+import org.apache.lucene.index.DirectoryReader;
+import org.apache.lucene.index.IndexWriter;
+import org.apache.lucene.index.IndexWriterConfig;
 import org.apache.lucene.store.DataAccessHint;
 import org.apache.lucene.store.FileDataHint;
 import org.apache.lucene.store.FileTypeHint;
@@ -27,6 +41,8 @@ import org.apache.lucene.store.MergeInfo;
 import org.apache.lucene.store.NIOFSDirectory;
 import org.apache.lucene.store.PreloadHint;
 import org.apache.lucene.store.ReadAdvice;
+import org.apache.lucene.store.ReadOnceHint;
+import org.apache.lucene.util.BytesRef;
 import org.junit.Test;
 import org.mockito.ArgumentCaptor;
 import org.mockito.InOrder;
@@ -326,6 +342,156 @@ public class FileSystemDirectoryTest {
     assertEquals(Optional.of(ReadAdvice.RANDOM), readAdvice.apply("_0.veq", IOContext.DEFAULT));
     assertEquals(Optional.of(ReadAdvice.RANDOM), readAdvice.apply("_0.vex", IOContext.DEFAULT));
     assertEquals(Optional.of(ReadAdvice.RANDOM), readAdvice.apply("_0.blm", IOContext.DEFAULT));
+  }
+
+  /**
+   * Drives the advice resolver through real codec call sites: writes and reads an index via {@code
+   * IndexWriter}/{@code DirectoryReader} and records the advice resolved for every mmapped file
+   * actually opened, bucketed by the kind of {@link IOContext} the caller passed. This catches what
+   * the resolver-level tests cannot: a Lucene upgrade changing which context or hints a codec
+   * passes for an existing extension (CLOUDP-449231).
+   */
+  @Test
+  public void setReadAdvice_realCodecQueryPathOpens_matchLucene101Advice() throws IOException {
+    Path path =
+        Files.createDirectories(ROOT_PATH.resolve("fsd-codec-" + COUNTER.incrementAndGet()));
+    RecordingMMapDirectory mmapDirectory = new RecordingMMapDirectory(path);
+
+    try (FileSystemDirectory directory =
+            new FileSystemDirectory(mmapDirectory, new NIOFSDirectory(path), Optional.empty());
+        IndexWriter writer =
+            new IndexWriter(
+                directory,
+                new IndexWriterConfig(new StandardAnalyzer()).setUseCompoundFile(false))) {
+      for (int i = 0; i < 2; i++) {
+        writer.addDocument(newCodecTestDoc(i));
+        writer.commit();
+      }
+      writer.forceMerge(1);
+
+      try (DirectoryReader reader = DirectoryReader.open(directory)) {
+        reader.storedFields().document(0);
+      }
+    }
+
+    // Query-path reads (plain IOContext.DEFAULT) resolve by the extension table. .blm and .veq
+    // are not produced by a default-codec index and stay covered by the resolver-level tests
+    // above. .tmp is the HNSW vector writer's temp file, re-opened with an explicit RANDOM hint.
+    assertThat(mmapDirectory.defaultContextAdvice)
+        .containsExactly(
+            "tip", Set.of(ReadAdvice.NORMAL),
+            "tim", Set.of(ReadAdvice.RANDOM),
+            "doc", Set.of(ReadAdvice.NORMAL),
+            "dvd", Set.of(ReadAdvice.NORMAL),
+            "nvd", Set.of(ReadAdvice.NORMAL),
+            "fdt", Set.of(ReadAdvice.RANDOM),
+            "vec", Set.of(ReadAdvice.RANDOM),
+            "vex", Set.of(ReadAdvice.RANDOM),
+            "tmp", Set.of(ReadAdvice.RANDOM));
+
+    // Merge-source reads resolve SEQUENTIAL: the MERGE context streams segments front-to-back.
+    // The merge does not open .dvd or .tmp through the mmap directory.
+    assertThat(mmapDirectory.mergeContextAdvice)
+        .containsExactly(
+            "tip", Set.of(ReadAdvice.SEQUENTIAL),
+            "tim", Set.of(ReadAdvice.SEQUENTIAL),
+            "doc", Set.of(ReadAdvice.SEQUENTIAL),
+            "nvd", Set.of(ReadAdvice.SEQUENTIAL),
+            "fdt", Set.of(ReadAdvice.SEQUENTIAL),
+            "vec", Set.of(ReadAdvice.SEQUENTIAL),
+            "vex", Set.of(ReadAdvice.SEQUENTIAL));
+  }
+
+  /** Compound-file containers resolve under the .cfs row: NORMAL for plain query-path opens. */
+  @Test
+  public void setReadAdvice_realCodecCompoundContainer_resolvesNormal() throws IOException {
+    Path path =
+        Files.createDirectories(ROOT_PATH.resolve("fsd-codec-" + COUNTER.incrementAndGet()));
+    RecordingMMapDirectory mmapDirectory = new RecordingMMapDirectory(path);
+
+    try (FileSystemDirectory directory =
+            new FileSystemDirectory(mmapDirectory, new NIOFSDirectory(path), Optional.empty());
+        IndexWriter writer =
+            new IndexWriter(directory, new IndexWriterConfig(new StandardAnalyzer()))) {
+      for (int i = 0; i < 2; i++) {
+        writer.addDocument(newCodecTestDoc(i));
+        writer.commit();
+      }
+
+      try (DirectoryReader reader = DirectoryReader.open(directory)) {
+        reader.storedFields().document(0);
+      }
+    }
+
+    // With compound files on, reader opens hit only the .cfs container: slices resolve under it,
+    // .fdt and vectors via an explicit DataAccessHint.RANDOM, the rest inheriting the container's
+    // NORMAL. The norms read-back at flush (IndexingChain re-reading .nvd through the codec) is
+    // the one plain-DEFAULT open of a non-container file.
+    assertThat(mmapDirectory.defaultContextAdvice)
+        .containsExactly(
+            "cfs", Set.of(ReadAdvice.NORMAL, ReadAdvice.RANDOM),
+            "nvd", Set.of(ReadAdvice.NORMAL));
+
+    // Flush-time packing reads go through openChecksumInput (READONCE) and resolve SEQUENTIAL.
+    assertThat(mmapDirectory.readOnceContextAdvice)
+        .containsExactly(
+            "cfs", Set.of(ReadAdvice.SEQUENTIAL),
+            "tip", Set.of(ReadAdvice.SEQUENTIAL),
+            "tim", Set.of(ReadAdvice.SEQUENTIAL),
+            "doc", Set.of(ReadAdvice.SEQUENTIAL),
+            "dvd", Set.of(ReadAdvice.SEQUENTIAL),
+            "nvd", Set.of(ReadAdvice.SEQUENTIAL),
+            "fdt", Set.of(ReadAdvice.SEQUENTIAL),
+            "vec", Set.of(ReadAdvice.SEQUENTIAL),
+            "vex", Set.of(ReadAdvice.SEQUENTIAL));
+  }
+
+  private static Document newCodecTestDoc(int i) {
+    Document doc = new Document();
+    doc.add(new TextField("text", "term" + i + " common", Store.NO));
+    doc.add(new StringField("id", Integer.toString(i), Store.YES));
+    doc.add(new SortedDocValuesField("dv", new BytesRef("v" + i)));
+    doc.add(new KnnFloatVectorField("vecfield", new float[] {i, i}));
+    return doc;
+  }
+
+  /**
+   * MMapDirectory that records the advice the installed resolver produced for every real openInput,
+   * bucketed by the kind of context the caller passed.
+   */
+  private static final class RecordingMMapDirectory extends MMapDirectory {
+    // Compound slices all resolve under the container's name, so keep every distinct advice an
+    // extension resolves to instead of the last one.
+    private final Map<String, Set<ReadAdvice>> defaultContextAdvice = new HashMap<>();
+    private final Map<String, Set<ReadAdvice>> readOnceContextAdvice = new HashMap<>();
+    private final Map<String, Set<ReadAdvice>> mergeContextAdvice = new HashMap<>();
+
+    private RecordingMMapDirectory(Path path) throws IOException {
+      super(path);
+    }
+
+    @Override
+    public void setReadAdvice(BiFunction<String, IOContext, Optional<ReadAdvice>> toReadAdvice) {
+      super.setReadAdvice(
+          (name, context) -> {
+            Optional<ReadAdvice> advice = toReadAdvice.apply(name, context);
+            advice.ifPresent(a -> record(name, context, a));
+            return advice;
+          });
+    }
+
+    private void record(String name, IOContext context, ReadAdvice advice) {
+      String extension = name.substring(name.lastIndexOf('.') + 1);
+      Map<String, Set<ReadAdvice>> bucket;
+      if (context.context() == IOContext.Context.MERGE) {
+        bucket = this.mergeContextAdvice;
+      } else if (context.hints().contains(ReadOnceHint.INSTANCE)) {
+        bucket = this.readOnceContextAdvice;
+      } else {
+        bucket = this.defaultContextAdvice;
+      }
+      bucket.computeIfAbsent(extension, k -> new HashSet<>()).add(advice);
+    }
   }
 
   private static MMapDirectory mockMMapDirectoryWithFiles(String... files) throws IOException {
