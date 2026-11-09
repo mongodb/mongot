@@ -481,12 +481,12 @@ public class MongoClientBuilderTest {
   }
 
   @Test
-  public void testNoServerMonitorListenerWithoutCredential() {
+  public void testServerListenerAddedWithoutCredential() {
     var settings =
         MongoClientBuilder.builder(
                 new ConnectionString("mongodb://localhost:27017"), new SimpleMeterRegistry())
             .buildSettings(ReadConcern.MAJORITY);
 
-    assertEquals(0, settings.getServerSettings().getServerListeners().size());
+    assertEquals(1, settings.getServerSettings().getServerListeners().size());
   }
 }

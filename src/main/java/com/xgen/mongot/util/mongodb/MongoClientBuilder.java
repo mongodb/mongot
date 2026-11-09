@@ -313,11 +313,9 @@ public class MongoClientBuilder {
               ms -> b.heartbeatFrequency(ms, TimeUnit.MILLISECONDS));
           this.minHeartbeatFrequencyMs.ifPresent(
               ms -> b.minHeartbeatFrequency(ms, TimeUnit.MILLISECONDS));
-          effectiveCredential.ifPresent(
-              c ->
-                  b.addServerListener(
-                      this.serverListenerFactory.createFor(
-                          this.applicationName.orElse("unnamed"), c)));
+          b.addServerListener(
+              this.serverListenerFactory.createFor(
+                  this.applicationName.orElse("unnamed"), effectiveCredential.orElse(null)));
         });
 
     if (replicationClient) {
