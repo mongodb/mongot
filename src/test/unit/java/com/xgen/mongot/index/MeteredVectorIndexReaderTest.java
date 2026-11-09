@@ -13,6 +13,7 @@ import com.xgen.mongot.index.definition.VectorFieldSpecification;
 import com.xgen.mongot.index.definition.VectorIndexingAlgorithm;
 import com.xgen.mongot.index.definition.VectorSimilarity;
 import com.xgen.mongot.index.definition.quantization.VectorQuantization;
+import com.xgen.mongot.index.query.DeadlineExceededException;
 import com.xgen.mongot.index.query.MaterializedVectorSearchQuery;
 import com.xgen.mongot.index.query.QueryExecutionContext;
 import com.xgen.mongot.index.query.VectorSearchQuery;
@@ -138,6 +139,37 @@ public class MeteredVectorIndexReaderTest {
 
     assertThat(metricsUpdater.getAutoNumCandidatesCounter().count()).isEqualTo(0.0);
     assertThat(metricsUpdater.getAutoNumCandidatesValues().count()).isEqualTo(0L);
+  }
+
+  @Test
+  public void query_deadlineExceeded_isNotCountedAsAFailedQuery() throws Exception {
+    VectorIndexReader inner = mock(VectorIndexReader.class);
+    when(inner.query(any(), any())).thenThrow(new DeadlineExceededException());
+    IndexMetricsUpdater.QueryingMetricsUpdater metricsUpdater =
+        SearchIndex.mockQueryMetricsUpdater(IndexDefinition.Type.VECTOR_SEARCH);
+    var reader = new MeteredVectorIndexReader(inner, metricsUpdater);
+
+    assertThrows(
+        DeadlineExceededException.class,
+        () -> reader.query(autoQuery(100), QueryExecutionContext.empty()));
+
+    assertThat(metricsUpdater.getFailedQueryCounter().count()).isEqualTo(0.0);
+    assertThat(metricsUpdater.getInternallyFailedQueryCounter().count()).isEqualTo(0.0);
+  }
+
+  @Test
+  public void query_ioFailure_isStillCountedAsAnInternalFailure() throws Exception {
+    VectorIndexReader inner = mock(VectorIndexReader.class);
+    when(inner.query(any(), any())).thenThrow(new IOException("boom"));
+    IndexMetricsUpdater.QueryingMetricsUpdater metricsUpdater =
+        SearchIndex.mockQueryMetricsUpdater(IndexDefinition.Type.VECTOR_SEARCH);
+    var reader = new MeteredVectorIndexReader(inner, metricsUpdater);
+
+    assertThrows(
+        IOException.class, () -> reader.query(autoQuery(100), QueryExecutionContext.empty()));
+
+    assertThat(metricsUpdater.getFailedQueryCounter().count()).isEqualTo(1.0);
+    assertThat(metricsUpdater.getInternallyFailedQueryCounter().count()).isEqualTo(1.0);
   }
 
   @Test

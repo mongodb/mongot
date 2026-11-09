@@ -10,6 +10,7 @@ import static org.mockito.Mockito.when;
 import com.xgen.mongot.cursor.batch.BatchSizeStrategySelector;
 import com.xgen.mongot.cursor.batch.ConstantBatchSizeStrategy;
 import com.xgen.mongot.cursor.batch.QueryCursorOptions;
+import com.xgen.mongot.index.query.DeadlineExceededException;
 import com.xgen.mongot.index.query.InvalidQueryException;
 import com.xgen.mongot.index.query.QueryExecutionContext;
 import com.xgen.mongot.index.query.QueryOptimizationFlags;
@@ -298,6 +299,66 @@ public class MeteredSearchIndexReaderTest {
       Assert.assertEquals(1, queryingMetricsUpdater.getTotalQueryCounter().count(), 0);
       Assert.assertEquals(1, queryingMetricsUpdater.getFailedQueryCounter().count(), 0);
       Assert.assertEquals(1, queryingMetricsUpdater.getInvalidQueryCounter().count(), 0);
+      Assert.assertEquals(0, queryingMetricsUpdater.getInternallyFailedQueryCounter().count(), 0);
+    }
+
+    @Test
+    public void query_deadlineExceeded_isNotCountedAsAFailedQuery() throws Exception {
+      SearchIndexReader mockIndexReader = mock(SearchIndexReader.class);
+      var constantBatchSizeStrategy = new ConstantBatchSizeStrategy();
+      when(mockIndexReader.query(
+              QUERY_DEFINITION,
+              QueryExecutionContext.empty(),
+              QueryCursorOptions.empty(),
+              constantBatchSizeStrategy,
+              QueryOptimizationFlags.DEFAULT_OPTIONS))
+          .thenThrow(new DeadlineExceededException());
+      IndexMetricsUpdater.QueryingMetricsUpdater queryingMetricsUpdater =
+          IndexMetricsUpdaterBuilder.QueryingMetricsUpdaterBuilder.empty();
+      MeteredSearchIndexReader meteredIndexReader =
+          new MeteredSearchIndexReader(mockIndexReader, queryingMetricsUpdater, () -> false);
+
+      Assert.assertThrows(
+          DeadlineExceededException.class,
+          () ->
+              meteredIndexReader.query(
+                  QUERY_DEFINITION,
+                  QueryExecutionContext.empty(),
+                  QueryCursorOptions.empty(),
+                  constantBatchSizeStrategy,
+                  QueryOptimizationFlags.DEFAULT_OPTIONS));
+      Assert.assertEquals(1, queryingMetricsUpdater.getTotalQueryCounter().count(), 0);
+      Assert.assertEquals(0, queryingMetricsUpdater.getFailedQueryCounter().count(), 0);
+      Assert.assertEquals(0, queryingMetricsUpdater.getInvalidQueryCounter().count(), 0);
+      Assert.assertEquals(0, queryingMetricsUpdater.getInternallyFailedQueryCounter().count(), 0);
+    }
+
+    @Test
+    public void intermediateQuery_deadlineExceeded_isNotCountedAsAFailedQuery() throws Exception {
+      SearchIndexReader mockIndexReader = mock(SearchIndexReader.class);
+      var constantBatchSizeStrategy = new ConstantBatchSizeStrategy();
+      when(mockIndexReader.intermediateQuery(
+              QUERY_DEFINITION,
+              QueryExecutionContext.empty(),
+              QueryCursorOptions.empty(),
+              constantBatchSizeStrategy,
+              QueryOptimizationFlags.DEFAULT_OPTIONS))
+          .thenThrow(new DeadlineExceededException());
+      IndexMetricsUpdater.QueryingMetricsUpdater queryingMetricsUpdater =
+          IndexMetricsUpdaterBuilder.QueryingMetricsUpdaterBuilder.empty();
+      MeteredSearchIndexReader meteredIndexReader =
+          new MeteredSearchIndexReader(mockIndexReader, queryingMetricsUpdater, () -> false);
+
+      Assert.assertThrows(
+          DeadlineExceededException.class,
+          () ->
+              meteredIndexReader.intermediateQuery(
+                  QUERY_DEFINITION,
+                  QueryExecutionContext.empty(),
+                  QueryCursorOptions.empty(),
+                  constantBatchSizeStrategy,
+                  QueryOptimizationFlags.DEFAULT_OPTIONS));
+      Assert.assertEquals(0, queryingMetricsUpdater.getFailedQueryCounter().count(), 0);
       Assert.assertEquals(0, queryingMetricsUpdater.getInternallyFailedQueryCounter().count(), 0);
     }
   }

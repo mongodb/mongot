@@ -10,6 +10,7 @@ import com.xgen.mongot.index.definition.IndexDefinition;
 import com.xgen.mongot.index.definition.SearchIndexCapabilities;
 import com.xgen.mongot.index.definition.VectorIndexCapabilities;
 import com.xgen.mongot.index.query.CollectorQuery;
+import com.xgen.mongot.index.query.DeadlineExceededException;
 import com.xgen.mongot.index.query.InvalidQueryException;
 import com.xgen.mongot.index.query.Query;
 import com.xgen.mongot.index.query.collectors.Collector;
@@ -1095,8 +1096,14 @@ public class IndexMetricsUpdater implements Closeable {
      * — search terms, filter values and embedding vectors are customer content, and this log is
      * operator-readable and shipped to log aggregation. The exception's own message and stack
      * trace, attached via {@code withCause}, are what identify the failure itself.
+     *
+     * <p>A query that exceeded its deadline is neither malformed nor an internal failure, so it is
+     * not counted here. The commands count timeouts separately.
      */
     public void handleQueryException(Exception e, String queryContext) {
+      if (e instanceof DeadlineExceededException) {
+        return;
+      }
       this.failedQueryCounter.increment();
       if (e instanceof InvalidQueryException) {
         flogger.atWarning().atMostEvery(1, TimeUnit.HOURS).withCause(e).log(
