@@ -5,7 +5,6 @@ import com.google.common.collect.MoreCollectors;
 import com.mongodb.client.MongoClient;
 import com.xgen.mongot.catalogservice.schema.ServerStateEntry;
 import com.xgen.mongot.metrics.MetricsFactory;
-import com.xgen.mongot.util.bson.parser.BsonDocumentParser;
 import com.xgen.mongot.util.bson.parser.BsonParseException;
 import java.util.List;
 import java.util.Optional;
@@ -55,7 +54,7 @@ public class DefaultServerState implements ServerState {
         .flatMap(
             d -> {
               try {
-                return Stream.of(ServerStateEntry.fromBson(BsonDocumentParser.fromRoot(d).build()));
+                return Stream.of(ServerStateEntry.fromBson(d));
               } catch (BsonParseException e) {
                 LOG.atWarn()
                     .addKeyValue("document", d)

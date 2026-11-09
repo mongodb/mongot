@@ -3,9 +3,9 @@ package com.xgen.mongot.catalogservice.schema;
 import com.mongodb.client.model.Filters;
 import com.mongodb.client.model.Updates;
 import com.xgen.mongot.util.bson.parser.BsonDocumentBuilder;
+import com.xgen.mongot.util.bson.parser.BsonDocumentParser;
 import com.xgen.mongot.util.bson.parser.BsonParseException;
 import com.xgen.mongot.util.bson.parser.DocumentEncodable;
-import com.xgen.mongot.util.bson.parser.DocumentParser;
 import com.xgen.mongot.util.bson.parser.Field;
 import java.time.Duration;
 import java.time.Instant;
@@ -117,13 +117,22 @@ public record ServerStateEntry(
     return this.lastHeartbeatTs.isBefore(Instant.now().minus(READINESS_STATE_EXPIRE_TIME));
   }
 
-  public static ServerStateEntry fromBson(DocumentParser parser) throws BsonParseException {
-    return new ServerStateEntry(
-        parser.getField(Fields.ID).unwrap(),
-        parser.getField(Fields.SERVER_NAME).unwrap(),
-        Instant.ofEpochMilli(parser.getField(Fields.LAST_HEARTBEAT_TS).unwrap().getValue()),
-        parser.getField(Fields.READY).unwrap(),
-        parser.getField(Fields.SHUTDOWN).unwrap());
+  /**
+   * Decodes a persisted row, ignoring fields this version does not know about.
+   *
+   * <p>Missing {@code ready} and {@code shutdown} fields keep their historical defaults; missing
+   * required fields or wrong types still fail the parse.
+   */
+  public static ServerStateEntry fromBson(BsonDocument document) throws BsonParseException {
+    try (BsonDocumentParser parser =
+        BsonDocumentParser.fromRoot(document).allowUnknownFields(true).build()) {
+      return new ServerStateEntry(
+          parser.getField(Fields.ID).unwrap(),
+          parser.getField(Fields.SERVER_NAME).unwrap(),
+          Instant.ofEpochMilli(parser.getField(Fields.LAST_HEARTBEAT_TS).unwrap().getValue()),
+          parser.getField(Fields.READY).unwrap(),
+          parser.getField(Fields.SHUTDOWN).unwrap());
+    }
   }
 
   @Override

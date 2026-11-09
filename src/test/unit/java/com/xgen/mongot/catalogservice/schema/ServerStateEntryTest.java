@@ -1,15 +1,19 @@
 package com.xgen.mongot.catalogservice.schema;
 
-import static com.xgen.testing.BsonDeserializationTestSuite.fromDocument;
+import static com.xgen.testing.BsonDeserializationTestSuite.fromRootDocument;
 import static com.xgen.testing.BsonSerializationTestSuite.fromEncodable;
+import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import com.xgen.mongot.util.bson.parser.BsonParseException;
 import com.xgen.testing.BsonDeserializationTestSuite;
 import com.xgen.testing.BsonSerializationTestSuite;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Arrays;
+import org.bson.BsonDocument;
 import org.bson.types.ObjectId;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -21,6 +25,7 @@ import org.junit.runners.Suite;
     value = {
       ServerStateEntryTest.DeserializationTest.class,
       ServerStateEntryTest.SerializationTest.class,
+      ServerStateEntryTest.CompatibilityTest.class,
       ServerStateEntryTest.ReadinessStateTest.class
     })
 public class ServerStateEntryTest {
@@ -30,7 +35,7 @@ public class ServerStateEntryTest {
   public static class DeserializationTest {
     private static final String SUITE_NAME = "server-state-deserialization";
     private static final BsonDeserializationTestSuite<ServerStateEntry> TEST_SUITE =
-        fromDocument(RESOURCE_PATH, SUITE_NAME, ServerStateEntry::fromBson);
+        fromRootDocument(RESOURCE_PATH, SUITE_NAME, ServerStateEntry::fromBson);
 
     private final BsonDeserializationTestSuite.TestSpecWrapper<ServerStateEntry> testSpec;
 
@@ -41,7 +46,8 @@ public class ServerStateEntryTest {
 
     @Parameterized.Parameters(name = "{0}")
     public static Iterable<BsonDeserializationTestSuite.TestSpecWrapper<ServerStateEntry>> data() {
-      return TEST_SUITE.withExamples(simple(), shutdownFieldUnset(), readyFieldUnset());
+      return TEST_SUITE.withExamples(
+          simple(), shutdownFieldUnset(), readyFieldUnset(), unknownFieldsIgnored());
     }
 
     @Test
@@ -81,6 +87,17 @@ public class ServerStateEntryTest {
               false,
               false));
     }
+
+    private static BsonDeserializationTestSuite.ValidSpec<ServerStateEntry> unknownFieldsIgnored() {
+      return BsonDeserializationTestSuite.TestSpec.valid(
+          "unknown fields ignored",
+          new ServerStateEntry(
+              new ObjectId("000003e8464f5e2393000003"),
+              "server",
+              Instant.parse("2025-12-29T13:00:00Z"),
+              true,
+              false));
+    }
   }
 
   @RunWith(Parameterized.class)
@@ -114,6 +131,83 @@ public class ServerStateEntryTest {
               Instant.parse("2025-12-29T10:00:00Z"),
               false,
               false));
+    }
+  }
+
+  public static class CompatibilityTest {
+
+    @Test
+    public void unknownFields_areIgnored() throws Exception {
+      BsonDocument stored =
+          BsonDocument.parse(
+              """
+              {
+                "_id": {"$oid": "000003e8464f5e2393000003"},
+                "serverName": "server",
+                "lastHeartbeatTs": {"$date": "2025-12-29T13:00:00Z"},
+                "ready": true,
+                "shutdown": false,
+                "futureField": "written-by-newer-mongot",
+                "futureDocument": {"nested": 1}
+              }
+              """);
+
+      ServerStateEntry entry = ServerStateEntry.fromBson(stored);
+
+      assertEquals(new ObjectId("000003e8464f5e2393000003"), entry.serverId());
+      assertEquals("server", entry.serverName());
+      assertEquals(Instant.parse("2025-12-29T13:00:00Z"), entry.lastHeartbeatTs());
+      assertTrue(entry.ready());
+      assertFalse(entry.shutdown());
+      assertFalse(entry.toBson().containsKey("futureField"));
+    }
+
+    @Test
+    public void knownFieldsOnly_roundTripUnchanged() throws Exception {
+      BsonDocument stored =
+          BsonDocument.parse(
+              """
+              {
+                "_id": {"$oid": "000003e8464f5e2393000000"},
+                "serverName": "server",
+                "lastHeartbeatTs": {"$date": "2025-12-29T10:00:00Z"},
+                "ready": false,
+                "shutdown": false
+              }
+              """);
+
+      assertEquals(stored, ServerStateEntry.fromBson(stored).toBson());
+    }
+
+    @Test
+    public void missingReadyAndShutdown_decodeWithHistoricalDefaults() throws Exception {
+      ServerStateEntry entry =
+          ServerStateEntry.fromBson(
+              BsonDocument.parse(
+                  """
+                  {
+                    "_id": {"$oid": "000003e8464f5e2393000002"},
+                    "serverName": "server-old",
+                    "lastHeartbeatTs": {"$date": "2025-12-29T12:00:00Z"}
+                  }
+                  """));
+
+      assertFalse(entry.ready());
+      assertFalse(entry.shutdown());
+    }
+
+    @Test
+    public void missingRequiredField_stillFailsToParse() {
+      BsonDocument stored =
+          BsonDocument.parse(
+              """
+              {
+                "_id": {"$oid": "000003e8464f5e2393000000"},
+                "lastHeartbeatTs": {"$date": "2025-12-29T10:00:00Z"}
+              }
+              """);
+
+      assertThrows(BsonParseException.class, () -> ServerStateEntry.fromBson(stored));
     }
   }
 

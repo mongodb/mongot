@@ -38,6 +38,24 @@
         },
         "shutdown": false
       }
+    },
+    {
+      "description": "unknown fields ignored",
+      "value": {
+        "_id": {
+          "$oid": "000003e8464f5e2393000003"
+        },
+        "serverName": "server",
+        "lastHeartbeatTs": {
+          "$date": "2025-12-29T13:00:00Z"
+        },
+        "ready": true,
+        "shutdown": false,
+        "futureField": "written-by-newer-mongot",
+        "futureDocument": {
+          "nested": 1
+        }
+      }
     }
   ],
   "invalid": [
