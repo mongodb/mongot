@@ -27,6 +27,7 @@ import com.xgen.mongot.config.backup.JournalEntryIdentity;
 import com.xgen.mongot.config.manager.IncompatibleIndexes;
 import com.xgen.mongot.config.manager.QuarantinedIndex;
 import com.xgen.mongot.cursor.CursorConfig;
+import com.xgen.mongot.cursor.CursorQuery;
 import com.xgen.mongot.cursor.IntermediateSearchCursorInfo;
 import com.xgen.mongot.cursor.MongotCursorManager;
 import com.xgen.mongot.cursor.MongotCursorNotFoundException;
@@ -63,7 +64,6 @@ import com.xgen.mongot.index.lucene.explain.tracing.Explain;
 import com.xgen.mongot.index.query.CollectorQuery;
 import com.xgen.mongot.index.query.InvalidQueryException;
 import com.xgen.mongot.index.query.OperatorQuery;
-import com.xgen.mongot.index.query.Query;
 import com.xgen.mongot.index.query.SearchQuery;
 import com.xgen.mongot.index.query.aggregation.AggregationNodeStats;
 import com.xgen.mongot.index.query.collectors.FacetCollector;
@@ -418,7 +418,7 @@ public class SearchCommandTest {
     MongotCursorBatch searchBatch = intermediateCursorBatch.cursors().get(1);
 
     when(cursorManager.newIntermediateCursors(
-            any(), any(), any(), any(), any(), anyInt(), any(), any(), any()))
+            any(), any(), any(), any(), any(), any(), anyInt(), any(), any(), any()))
         .thenReturn(new IntermediateSearchCursorInfo(MOCK_SEARCH_CURSOR_ID, MOCK_META_CURSOR_ID));
 
     when(cursorManager.getNextBatch(anyLong(), any(), any()))
@@ -2390,12 +2390,14 @@ public class SearchCommandTest {
     // We don't actually care about the collection named, since it's just used to populate the "ns"
     // key in the cursor batch response.
     // Only return a cursor batch for the correct cursor id.
-    when(cursorManager.newCursor(any(), any(), any(), any(), any(Query.class), any(), any(), any()))
+    when(cursorManager.newCursor(
+            any(), any(), any(), any(), any(CursorQuery.class), any(), any(), any()))
         .then(
             invocation -> {
               String databaseName = invocation.getArgument(0);
               UUID collectionUuid = invocation.getArgument(2);
-              SearchQuery query = invocation.getArgument(4);
+              SearchQuery query =
+                  (SearchQuery) ((CursorQuery.Search) invocation.getArgument(4)).query();
               if (!databaseName.equals(DATABASE_NAME)
                   || !collectionUuid.equals(COLLECTION_UUID)
                   || !query.index().equals(INDEX_NAME)) {
@@ -2407,7 +2409,7 @@ public class SearchCommandTest {
             });
 
     when(cursorManager.newIntermediateCursors(
-            any(), any(), any(), any(), any(), anyInt(), any(), any(), any()))
+            any(), any(), any(), any(), any(), any(), anyInt(), any(), any(), any()))
         .then(
             invocation -> {
               String databaseName = invocation.getArgument(0);
@@ -2454,10 +2456,12 @@ public class SearchCommandTest {
     MongotCursorBatch metaBatch = intermediateCursorBatch.cursors().get(0);
     MongotCursorBatch batch = intermediateCursorBatch.cursors().get(1);
 
-    when(cursorManager.newCursor(any(), any(), any(), any(), any(Query.class), any(), any(), any()))
+    when(cursorManager.newCursor(
+            any(), any(), any(), any(), any(CursorQuery.class), any(), any(), any()))
         .then(
             invocation -> {
-              SearchQuery query = invocation.getArgument(4);
+              SearchQuery query =
+                  (SearchQuery) ((CursorQuery.Search) invocation.getArgument(4)).query();
               queryOut.set(query);
               String databaseName = invocation.getArgument(0);
               UUID collectionUuid = invocation.getArgument(2);
@@ -2471,7 +2475,7 @@ public class SearchCommandTest {
             });
 
     when(cursorManager.newIntermediateCursors(
-            any(), any(), any(), any(), any(), anyInt(), any(), any(), any()))
+            any(), any(), any(), any(), any(), any(), anyInt(), any(), any(), any()))
         .then(
             invocation -> {
               SearchQuery query = invocation.getArgument(4);
@@ -2511,13 +2515,14 @@ public class SearchCommandTest {
   private MongotCursorManager getThrowableCursorManager(
       Supplier<? extends Throwable> throwableSupplier) throws Exception {
     MongotCursorManager cursorManager = mock(MongotCursorManager.class);
-    when(cursorManager.newCursor(any(), any(), any(), any(), any(Query.class), any(), any(), any()))
+    when(cursorManager.newCursor(
+            any(), any(), any(), any(), any(CursorQuery.class), any(), any(), any()))
         .thenReturn(
             new SearchCursorInfo(
                 MOCK_SEARCH_CURSOR_ID, new MetaResults(CountResult.lowerBoundCount(1000))));
 
     when(cursorManager.newIntermediateCursors(
-            any(), any(), any(), any(), any(), anyInt(), any(), any(), any()))
+            any(), any(), any(), any(), any(), any(), anyInt(), any(), any(), any()))
         .thenReturn(new IntermediateSearchCursorInfo(MOCK_SEARCH_CURSOR_ID, MOCK_META_CURSOR_ID));
 
     when(cursorManager.getNextBatch(anyLong(), any(), any())).thenThrow(throwableSupplier.get());
@@ -2548,7 +2553,8 @@ public class SearchCommandTest {
   public void searchVectorSearch_executionFailure_countsAttemptAndFailure() throws Exception {
     var metrics = searchVectorSearchMetrics(IndexTypeData.IndexTypeTag.TAG_SEARCH);
     MongotCursorManager cursorManager = mock(MongotCursorManager.class);
-    when(cursorManager.newCursor(any(), any(), any(), any(), any(Query.class), any(), any(), any()))
+    when(cursorManager.newCursor(
+            any(), any(), any(), any(), any(CursorQuery.class), any(), any(), any()))
         .thenThrow(new IOException("reader failed"));
     SearchCommand command =
         searchVectorSearchCommand(cursorManager, metrics, SEARCH_VECTOR_SEARCH_QUERY);

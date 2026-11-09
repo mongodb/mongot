@@ -46,6 +46,7 @@ import com.xgen.mongot.index.query.CollectorQuery;
 import com.xgen.mongot.index.query.InvalidQueryException;
 import com.xgen.mongot.index.query.OperatorQuery;
 import com.xgen.mongot.index.query.Query;
+import com.xgen.mongot.index.query.QueryExecutionContext;
 import com.xgen.mongot.index.query.QueryOptimizationFlags;
 import com.xgen.mongot.index.query.SearchQuery;
 import com.xgen.mongot.index.query.VectorSearchQuery;
@@ -408,6 +409,7 @@ public class LuceneSearchIndexReaderTest {
         () ->
             this.reader.query(
                 query,
+                QueryExecutionContext.empty(),
                 QueryCursorOptions.empty(),
                 BatchSizeStrategySelector.forQuery(query, QueryCursorOptions.empty()),
                 QueryOptimizationFlags.DEFAULT_OPTIONS));
@@ -428,6 +430,7 @@ public class LuceneSearchIndexReaderTest {
             () ->
                 this.reader.query(
                     query,
+                    QueryExecutionContext.empty(),
                     QueryCursorOptions.empty(),
                     BatchSizeStrategySelector.forQuery(query, QueryCursorOptions.empty()),
                     QueryOptimizationFlags.DEFAULT_OPTIONS));
@@ -463,6 +466,7 @@ public class LuceneSearchIndexReaderTest {
 
     this.reader.query(
         sequentialQuery,
+        QueryExecutionContext.empty(),
         QueryCursorOptions.empty(),
         BatchSizeStrategySelector.forQuery(sequentialQuery, QueryCursorOptions.empty()),
         QueryOptimizationFlags.DEFAULT_OPTIONS);
@@ -478,6 +482,7 @@ public class LuceneSearchIndexReaderTest {
 
     this.reader.query(
         concurrentQuery,
+        QueryExecutionContext.empty(),
         QueryCursorOptions.empty(),
         BatchSizeStrategySelector.forQuery(concurrentQuery, QueryCursorOptions.empty()),
         QueryOptimizationFlags.DEFAULT_OPTIONS);
@@ -765,6 +770,7 @@ public class LuceneSearchIndexReaderTest {
       throws IOException, InvalidQueryException, InterruptedException {
     return this.reader.query(
             queryDefinition,
+            QueryExecutionContext.empty(),
             QueryCursorOptions.empty(),
             BatchSizeStrategySelector.forQuery(queryDefinition, QueryCursorOptions.empty()),
             QueryOptimizationFlags.DEFAULT_OPTIONS)
@@ -775,6 +781,7 @@ public class LuceneSearchIndexReaderTest {
       throws IOException, InvalidQueryException, InterruptedException {
     return this.reader.intermediateQuery(
             queryDefinition,
+            QueryExecutionContext.empty(),
             QueryCursorOptions.empty(),
             BatchSizeStrategySelector.forQuery(queryDefinition, QueryCursorOptions.empty()),
             QueryOptimizationFlags.DEFAULT_OPTIONS)

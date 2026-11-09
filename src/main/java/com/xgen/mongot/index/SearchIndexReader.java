@@ -5,6 +5,7 @@ import com.xgen.mongot.cursor.batch.QueryCursorOptions;
 import com.xgen.mongot.index.lucene.facet.TokenFacetsStateCache;
 import com.xgen.mongot.index.query.InvalidQueryException;
 import com.xgen.mongot.index.query.Query;
+import com.xgen.mongot.index.query.QueryExecutionContext;
 import com.xgen.mongot.index.query.QueryOptimizationFlags;
 import com.xgen.mongot.index.query.SearchQuery;
 import java.io.IOException;
@@ -41,6 +42,7 @@ public interface SearchIndexReader extends IndexReader {
    */
   SearchProducerAndMetaResults query(
       Query query,
+      QueryExecutionContext context,
       QueryCursorOptions queryCursorOptions,
       BatchSizeStrategy batchSizeStrategy,
       QueryOptimizationFlags queryOptimizationFlags)
@@ -52,6 +54,7 @@ public interface SearchIndexReader extends IndexReader {
    */
   SearchProducerAndMetaProducer intermediateQuery(
       SearchQuery query,
+      QueryExecutionContext context,
       QueryCursorOptions queryCursorOptions,
       BatchSizeStrategy batchSizeStrategy,
       QueryOptimizationFlags queryOptimizationFlags)

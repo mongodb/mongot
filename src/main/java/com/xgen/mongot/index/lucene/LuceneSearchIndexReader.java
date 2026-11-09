@@ -47,6 +47,7 @@ import com.xgen.mongot.index.query.MaterializedVectorSearchQuery;
 import com.xgen.mongot.index.query.OperatorQuery;
 import com.xgen.mongot.index.query.Pagination;
 import com.xgen.mongot.index.query.Query;
+import com.xgen.mongot.index.query.QueryExecutionContext;
 import com.xgen.mongot.index.query.QueryOptimizationFlags;
 import com.xgen.mongot.index.query.ReturnScope;
 import com.xgen.mongot.index.query.SearchQuery;
@@ -277,6 +278,7 @@ public class LuceneSearchIndexReader implements SearchIndexReader {
   @Override
   public SearchProducerAndMetaResults query(
       Query query,
+      QueryExecutionContext context,
       QueryCursorOptions queryCursorOptions,
       BatchSizeStrategy batchSizeStrategy,
       QueryOptimizationFlags queryOptimizationFlags)
@@ -427,6 +429,7 @@ public class LuceneSearchIndexReader implements SearchIndexReader {
   @Override
   public SearchProducerAndMetaProducer intermediateQuery(
       SearchQuery query,
+      QueryExecutionContext context,
       QueryCursorOptions queryCursorOptions,
       BatchSizeStrategy batchSizeStrategy,
       QueryOptimizationFlags queryOptimizationFlags)

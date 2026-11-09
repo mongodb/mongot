@@ -7,6 +7,7 @@ import com.xgen.mongot.index.ReaderClosedException;
 import com.xgen.mongot.index.lucene.explain.tracing.ExplainQueryState;
 import com.xgen.mongot.index.query.InvalidQueryException;
 import com.xgen.mongot.index.query.Query;
+import com.xgen.mongot.index.query.QueryExecutionContext;
 import com.xgen.mongot.index.query.QueryOptimizationFlags;
 import com.xgen.mongot.index.query.SearchQuery;
 import com.xgen.mongot.util.Bytes;
@@ -31,7 +32,10 @@ interface IndexCursorManager {
           InterruptedException,
           ReaderClosedException {
     return createCursor(
-        namespace, new CursorQuery.Search(query), queryCursorOptions, queryOptimizationFlags);
+        namespace,
+        new CursorQuery.Search(query, QueryExecutionContext.empty()),
+        queryCursorOptions,
+        queryOptimizationFlags);
   }
 
   SearchCursorInfo createCursor(
@@ -48,6 +52,7 @@ interface IndexCursorManager {
   IntermediateSearchCursorInfo createIntermediateCursors(
       String namespace,
       SearchQuery query,
+      QueryExecutionContext context,
       int intermediateVersion,
       QueryCursorOptions queryCursorOptions,
       QueryOptimizationFlags queryOptimizationFlags)

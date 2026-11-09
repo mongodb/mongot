@@ -13,6 +13,7 @@ import com.xgen.mongot.index.ReaderClosedException;
 import com.xgen.mongot.index.lucene.explain.tracing.ExplainQueryState;
 import com.xgen.mongot.index.query.InvalidQueryException;
 import com.xgen.mongot.index.query.Query;
+import com.xgen.mongot.index.query.QueryExecutionContext;
 import com.xgen.mongot.index.query.QueryOptimizationFlags;
 import com.xgen.mongot.index.query.SearchQuery;
 import com.xgen.mongot.index.version.GenerationId;
@@ -182,6 +183,7 @@ public class MongotCursorManagerImpl implements MongotCursorManager {
       UUID collectionUuid,
       Optional<String> viewName,
       SearchQuery query,
+      QueryExecutionContext context,
       int intermediateVersion,
       QueryCursorOptions queryCursorOptions,
       QueryOptimizationFlags queryOptimizationFlags,
@@ -206,6 +208,7 @@ public class MongotCursorManagerImpl implements MongotCursorManager {
           indexManager.createIntermediateCursors(
               NamespaceBuilder.build(databaseName, collectionName, viewName),
               query,
+              context,
               intermediateVersion,
               queryCursorOptions,
               queryOptimizationFlags);

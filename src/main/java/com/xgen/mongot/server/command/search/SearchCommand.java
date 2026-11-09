@@ -9,6 +9,7 @@ import com.google.errorprone.annotations.Var;
 import com.xgen.mongot.catalog.IndexCatalog;
 import com.xgen.mongot.catalog.InitializedIndexCatalog;
 import com.xgen.mongot.config.manager.QuarantinedIndexLookup;
+import com.xgen.mongot.cursor.CursorQuery;
 import com.xgen.mongot.cursor.IntermediateSearchCursorInfo;
 import com.xgen.mongot.cursor.MongotCursorManager;
 import com.xgen.mongot.cursor.MongotCursorNotFoundException;
@@ -41,6 +42,7 @@ import com.xgen.mongot.index.lucene.explain.tracing.ExplainQueryState;
 import com.xgen.mongot.index.query.InvalidQueryException;
 import com.xgen.mongot.index.query.OperatorQuery;
 import com.xgen.mongot.index.query.Query;
+import com.xgen.mongot.index.query.QueryExecutionContext;
 import com.xgen.mongot.index.query.QueryOptimizationFlags;
 import com.xgen.mongot.index.query.SearchQuery;
 import com.xgen.mongot.index.query.SearchQueryParseOptions;
@@ -223,12 +225,14 @@ public class SearchCommand implements Command {
                       .getCachedMongoDbServerInfo()
                       .mongoDbVersion());
 
+          QueryExecutionContext executionContext = QueryExecutionContext.empty();
           try (var cursorGuard = new CursorGuard(this.createdCursorIds, this.cursorManager)) {
             BsonDocument batch;
             if (this.definition.intermediateVersion().isEmpty()) {
               batch =
                   getBatch(
                       queryDefinition,
+                      executionContext,
                       queryCursorOptions,
                       queryOptimizationFlags,
                       populateCursorResult);
@@ -237,6 +241,7 @@ public class SearchCommand implements Command {
               batch =
                   getIntermediateBatch(
                       queryDefinition,
+                      executionContext,
                       protocolVersion,
                       queryCursorOptions,
                       queryOptimizationFlags,
@@ -451,6 +456,7 @@ public class SearchCommand implements Command {
 
   private BsonDocument getBatch(
       SearchQuery queryDefinition,
+      QueryExecutionContext executionContext,
       QueryCursorOptions queryCursorOptions,
       QueryOptimizationFlags queryOptimizationFlags,
       boolean populateCursorResult)
@@ -468,7 +474,7 @@ public class SearchCommand implements Command {
               this.definition.collectionName(),
               this.definition.collectionUuid(),
               this.definition.viewName(),
-              queryDefinition,
+              new CursorQuery.Search(queryDefinition, executionContext),
               queryCursorOptions,
               queryOptimizationFlags,
               this.searchEnvoyMetadata);
@@ -529,6 +535,7 @@ public class SearchCommand implements Command {
 
   private BsonDocument getIntermediateBatch(
       SearchQuery queryDefinition,
+      QueryExecutionContext executionContext,
       int intermediateVersion,
       QueryCursorOptions queryCursorOptions,
       QueryOptimizationFlags queryOptimizationFlags,
@@ -549,6 +556,7 @@ public class SearchCommand implements Command {
               this.definition.collectionUuid(),
               this.definition.viewName(),
               queryDefinition,
+              executionContext,
               intermediateVersion,
               queryCursorOptions,
               queryOptimizationFlags,

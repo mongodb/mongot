@@ -7,6 +7,7 @@ import com.xgen.mongot.index.ReaderClosedException;
 import com.xgen.mongot.index.lucene.explain.tracing.ExplainQueryState;
 import com.xgen.mongot.index.query.InvalidQueryException;
 import com.xgen.mongot.index.query.Query;
+import com.xgen.mongot.index.query.QueryExecutionContext;
 import com.xgen.mongot.index.query.QueryOptimizationFlags;
 import com.xgen.mongot.index.query.SearchQuery;
 import com.xgen.mongot.index.version.GenerationId;
@@ -41,7 +42,7 @@ public interface MongotCursorManager {
         collectionName,
         collectionUuid,
         viewName,
-        new CursorQuery.Search(query),
+        new CursorQuery.Search(query, QueryExecutionContext.empty()),
         queryCursorOptions,
         queryOptimizationFlags,
         searchEnvoyMetadata);
@@ -68,6 +69,7 @@ public interface MongotCursorManager {
       UUID collectionUuid,
       Optional<String> viewName,
       SearchQuery query,
+      QueryExecutionContext context,
       int intermediateVersion,
       QueryCursorOptions queryCursorOptions,
       QueryOptimizationFlags queryOptimizationFlags,

@@ -21,6 +21,7 @@ import com.xgen.mongot.index.InitializedIndex;
 import com.xgen.mongot.index.InitializedSearchIndex;
 import com.xgen.mongot.index.definition.IndexDefinition;
 import com.xgen.mongot.index.lucene.explain.tracing.Explain;
+import com.xgen.mongot.index.query.QueryExecutionContext;
 import com.xgen.mongot.index.query.QueryOptimizationFlags;
 import com.xgen.mongot.index.status.IndexStatus;
 import com.xgen.mongot.util.FutureUtils;
@@ -103,7 +104,7 @@ public class IndexCursorManagerImplTest {
         };
     Mockito.doAnswer(wrapNewIntermediateCursors)
         .when(factory)
-        .createIntermediateCursors(any(), any(), any(), any(), any());
+        .createIntermediateCursors(any(), any(), any(), any(), any(), any());
 
     this.manager = new IndexCursorManagerImpl(this.index, factory);
   }
@@ -121,6 +122,7 @@ public class IndexCursorManagerImplTest {
     return this.manager.createIntermediateCursors(
         this.namespace,
         mockQuery(),
+        QueryExecutionContext.empty(),
         INTERMEDIATE_PROTOCOL_VERSION,
         QueryCursorOptions.empty(),
         QueryOptimizationFlags.DEFAULT_OPTIONS);
@@ -600,6 +602,7 @@ public class IndexCursorManagerImplTest {
           this.manager.createIntermediateCursors(
               "a",
               mockQuery(),
+              QueryExecutionContext.empty(),
               INTERMEDIATE_PROTOCOL_VERSION,
               QueryCursorOptions.empty(),
               QueryOptimizationFlags.DEFAULT_OPTIONS);

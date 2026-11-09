@@ -17,6 +17,7 @@ import com.xgen.mongot.catalog.IndexCatalog;
 import com.xgen.mongot.catalog.InitializedIndexCatalog;
 import com.xgen.mongot.config.manager.IncompatibleIndexes;
 import com.xgen.mongot.cursor.CursorConfig;
+import com.xgen.mongot.cursor.CursorQuery;
 import com.xgen.mongot.cursor.MongotCursorManager;
 import com.xgen.mongot.cursor.MongotCursorResultInfo;
 import com.xgen.mongot.cursor.SearchCursorInfo;
@@ -43,8 +44,6 @@ import com.xgen.mongot.index.definition.SearchIndexCapabilities;
 import com.xgen.mongot.index.definition.SearchIndexDefinition;
 import com.xgen.mongot.index.definition.SearchIndexDefinitionGeneration;
 import com.xgen.mongot.index.query.OperatorQuery;
-import com.xgen.mongot.index.query.Query;
-import com.xgen.mongot.index.query.SearchQuery;
 import com.xgen.mongot.index.query.operators.VectorSearchCriteria;
 import com.xgen.mongot.index.query.operators.VectorSearchOperator;
 import com.xgen.mongot.index.status.IndexStatus;
@@ -186,10 +185,10 @@ public class SearchCommandOfflineServeTest {
     // The query handed to the cursor manager was embedded and retargeted using the mapping
     // persisted with the commit: text replaced by the embedded vector, path remapped to the
     // materialized-view path the derived index stores the embedding under.
-    ArgumentCaptor<SearchQuery> queryCaptor = ArgumentCaptor.forClass(SearchQuery.class);
+    ArgumentCaptor<CursorQuery> queryCaptor = ArgumentCaptor.forClass(CursorQuery.class);
     verify(cursorManager)
         .newCursor(any(), any(), any(), any(), queryCaptor.capture(), any(), any(), any());
-    OperatorQuery ranQuery = (OperatorQuery) queryCaptor.getValue();
+    OperatorQuery ranQuery = (OperatorQuery) queryCaptor.getValue().getQuery();
     VectorSearchCriteria criteria = ((VectorSearchOperator) ranQuery.operator()).criteria();
     assertThat(criteria.path()).isEqualTo(FieldPath.parse("_autoEmbed.content"));
     assertThat(criteria.queryVector()).hasValue(QUERY_VECTOR);
@@ -199,7 +198,8 @@ public class SearchCommandOfflineServeTest {
   private static MongotCursorManager stubbedCursorManager() throws Exception {
     MongotCursorManager cursorManager = mock(MongotCursorManager.class);
     MongotCursorBatch batch = mockInitialMongotCursorBatch();
-    when(cursorManager.newCursor(any(), any(), any(), any(), any(Query.class), any(), any(), any()))
+    when(cursorManager.newCursor(
+            any(), any(), any(), any(), any(CursorQuery.class), any(), any(), any()))
         .thenReturn(
             new SearchCursorInfo(
                 MOCK_SEARCH_CURSOR_ID, new MetaResults(CountResult.lowerBoundCount(1000))));

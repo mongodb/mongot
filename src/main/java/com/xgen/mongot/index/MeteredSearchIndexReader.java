@@ -6,6 +6,7 @@ import com.xgen.mongot.cursor.batch.QueryCursorOptions;
 import com.xgen.mongot.index.lucene.facet.TokenFacetsStateCache;
 import com.xgen.mongot.index.query.InvalidQueryException;
 import com.xgen.mongot.index.query.Query;
+import com.xgen.mongot.index.query.QueryExecutionContext;
 import com.xgen.mongot.index.query.QueryOptimizationFlags;
 import com.xgen.mongot.index.query.SearchQuery;
 import java.io.IOException;
@@ -35,6 +36,7 @@ public class MeteredSearchIndexReader implements SearchIndexReader {
   @Override
   public SearchProducerAndMetaResults query(
       Query query,
+      QueryExecutionContext context,
       QueryCursorOptions queryCursorOptions,
       BatchSizeStrategy batchSizeStrategy,
       QueryOptimizationFlags queryOptimizationFlags)
@@ -43,7 +45,7 @@ public class MeteredSearchIndexReader implements SearchIndexReader {
     try {
       SearchProducerAndMetaResults result =
           this.indexReader.query(
-              query, queryCursorOptions, batchSizeStrategy, queryOptimizationFlags);
+              query, context, queryCursorOptions, batchSizeStrategy, queryOptimizationFlags);
       this.queryingMetricsUpdater.recordTotalFacetBucketsIfApplicable(
           query, this.recordTotalFacetBucketsMetric);
       this.queryMetricsRecorder.record(query, queryCursorOptions);
@@ -58,6 +60,7 @@ public class MeteredSearchIndexReader implements SearchIndexReader {
   @Override
   public SearchProducerAndMetaProducer intermediateQuery(
       SearchQuery query,
+      QueryExecutionContext context,
       QueryCursorOptions queryCursorOptions,
       BatchSizeStrategy batchSizeStrategy,
       QueryOptimizationFlags queryOptimizationFlags)
@@ -66,7 +69,7 @@ public class MeteredSearchIndexReader implements SearchIndexReader {
     try {
       SearchProducerAndMetaProducer result =
           this.indexReader.intermediateQuery(
-              query, queryCursorOptions, batchSizeStrategy, queryOptimizationFlags);
+              query, context, queryCursorOptions, batchSizeStrategy, queryOptimizationFlags);
       this.queryingMetricsUpdater.recordTotalFacetBucketsIfApplicable(
           query, this.recordTotalFacetBucketsMetric);
       this.queryMetricsRecorder.record(query, queryCursorOptions);

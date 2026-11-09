@@ -20,6 +20,7 @@ import com.xgen.mongot.index.query.CollectorQuery;
 import com.xgen.mongot.index.query.InvalidQueryException;
 import com.xgen.mongot.index.query.OperatorQuery;
 import com.xgen.mongot.index.query.Query;
+import com.xgen.mongot.index.query.QueryExecutionContext;
 import com.xgen.mongot.index.query.QueryOptimizationFlags;
 import com.xgen.mongot.index.query.SearchQuery;
 import com.xgen.mongot.index.query.VectorSearchQuery;
@@ -72,6 +73,7 @@ public class MultiLuceneSearchIndexReader implements SearchIndexReader {
   @Override
   public SearchProducerAndMetaResults query(
       Query query,
+      QueryExecutionContext context,
       QueryCursorOptions queryCursorOptions,
       BatchSizeStrategy batchSizeStrategy,
       QueryOptimizationFlags queryOptimizationFlags)
@@ -79,18 +81,27 @@ public class MultiLuceneSearchIndexReader implements SearchIndexReader {
     return switch (query) {
       case OperatorQuery operatorQuery ->
           vectorOrOperatorQuery(
-              query, queryCursorOptions, batchSizeStrategy, queryOptimizationFlags);
+              query, context, queryCursorOptions, batchSizeStrategy, queryOptimizationFlags);
       case VectorSearchQuery vectorSearchQuery ->
           vectorOrOperatorQuery(
-              query, queryCursorOptions, batchSizeStrategy, QueryOptimizationFlags.DEFAULT_OPTIONS);
+              query,
+              context,
+              queryCursorOptions,
+              batchSizeStrategy,
+              QueryOptimizationFlags.DEFAULT_OPTIONS);
       case CollectorQuery collectorQuery ->
           collectorQuery(
-              collectorQuery, queryCursorOptions, batchSizeStrategy, queryOptimizationFlags);
+              collectorQuery,
+              context,
+              queryCursorOptions,
+              batchSizeStrategy,
+              queryOptimizationFlags);
     };
   }
 
   private SearchProducerAndMetaResults vectorOrOperatorQuery(
       Query query,
+      QueryExecutionContext context,
       QueryCursorOptions queryCursorOptions,
       BatchSizeStrategy batchSizeStrategy,
       QueryOptimizationFlags queryOptimizationFlags)
@@ -112,6 +123,7 @@ public class MultiLuceneSearchIndexReader implements SearchIndexReader {
               executeVectorOrOperatorQueryOnPartition(
                   i,
                   query,
+                  context,
                   queryCursorOptions,
                   batchSizeStrategy,
                   queryOptimizationFlags,
@@ -137,6 +149,7 @@ public class MultiLuceneSearchIndexReader implements SearchIndexReader {
 
   private SearchProducerAndMetaResults collectorQuery(
       CollectorQuery query,
+      QueryExecutionContext context,
       QueryCursorOptions queryCursorOptions,
       BatchSizeStrategy batchSizeStrategy,
       QueryOptimizationFlags queryOptimizationFlags)
@@ -144,7 +157,8 @@ public class MultiLuceneSearchIndexReader implements SearchIndexReader {
     // If the query is a collector search query with string facet, we have to issue an
     // intermediateQuery() to get _all_ instead of top string facet buckets.
     SearchProducerAndMetaProducer result =
-        intermediateQuery(query, queryCursorOptions, batchSizeStrategy, queryOptimizationFlags);
+        intermediateQuery(
+            query, context, queryCursorOptions, batchSizeStrategy, queryOptimizationFlags);
     MetaResults metaResults =
         switch (result.metaBatchProducer) {
           case FacetMergingBatchProducer facetMergingBatchProducer ->
@@ -162,6 +176,7 @@ public class MultiLuceneSearchIndexReader implements SearchIndexReader {
   @Override
   public SearchProducerAndMetaProducer intermediateQuery(
       SearchQuery query,
+      QueryExecutionContext context,
       QueryCursorOptions queryCursorOptions,
       BatchSizeStrategy batchSizeStrategy,
       QueryOptimizationFlags queryOptimizationFlags)
@@ -184,6 +199,7 @@ public class MultiLuceneSearchIndexReader implements SearchIndexReader {
               executeIntermediateQueryOnPartition(
                   i,
                   query,
+                  context,
                   queryCursorOptions,
                   batchSizeStrategy,
                   queryOptimizationFlags,
@@ -434,6 +450,7 @@ public class MultiLuceneSearchIndexReader implements SearchIndexReader {
   private void executeVectorOrOperatorQueryOnPartition(
       int i,
       Query query,
+      QueryExecutionContext context,
       QueryCursorOptions queryCursorOptions,
       BatchSizeStrategy batchSizeStrategy,
       QueryOptimizationFlags queryOptimizationFlags,
@@ -445,7 +462,7 @@ public class MultiLuceneSearchIndexReader implements SearchIndexReader {
       var result =
           this.readers
               .get(i)
-              .query(query, queryCursorOptions, batchSizeStrategy, queryOptimizationFlags);
+              .query(query, context, queryCursorOptions, batchSizeStrategy, queryOptimizationFlags);
 
       collectSearchBatchProducer(
           result.searchBatchProducer, searchBatchProducers, extraBatchProducersToClose);
@@ -457,6 +474,7 @@ public class MultiLuceneSearchIndexReader implements SearchIndexReader {
   private void executeIntermediateQueryOnPartition(
       int i,
       SearchQuery query,
+      QueryExecutionContext context,
       QueryCursorOptions queryCursorOptions,
       BatchSizeStrategy batchSizeStrategy,
       QueryOptimizationFlags queryOptimizationFlags,
@@ -471,7 +489,7 @@ public class MultiLuceneSearchIndexReader implements SearchIndexReader {
 
       var result =
           reader.intermediateQuery(
-              query, queryCursorOptions, batchSizeStrategy, queryOptimizationFlags);
+              query, context, queryCursorOptions, batchSizeStrategy, queryOptimizationFlags);
       collectSearchBatchProducer(
           result.searchBatchProducer, searchBatchProducers, extraBatchProducersToClose);
       if (result.metaBatchProducer

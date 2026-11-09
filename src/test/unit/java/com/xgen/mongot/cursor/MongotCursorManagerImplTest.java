@@ -10,10 +10,14 @@ import static com.xgen.testing.mongot.mock.index.SearchIndex.MOCK_INDEX_LAST_OBS
 import static com.xgen.testing.mongot.mock.index.SearchIndex.mockIndex;
 import static com.xgen.testing.mongot.mock.index.SearchIndex.mockInitializedIndex;
 import static com.xgen.testing.mongot.mock.index.SearchIndex.mockInitializedIndexWithMetaProducer;
+import static com.xgen.testing.mongot.mock.index.SearchIndexReader.mockIndexReader;
 import static com.xgen.testing.mongot.mock.index.query.Query.mockBadIndexNameQuery;
 import static com.xgen.testing.mongot.mock.index.query.Query.mockQuery;
 import static com.xgen.testing.mongot.mock.index.query.Query.simpleQueryBuilder;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.verify;
 
 import ch.qos.logback.classic.Logger;
 import ch.qos.logback.classic.spi.ILoggingEvent;
@@ -24,11 +28,13 @@ import com.xgen.mongot.catalog.InitializedIndexCatalog;
 import com.xgen.mongot.cursor.batch.QueryCursorOptions;
 import com.xgen.mongot.index.IndexGeneration;
 import com.xgen.mongot.index.InitializedIndex;
+import com.xgen.mongot.index.SearchIndexReader;
 import com.xgen.mongot.index.autoembedding.UnresolvedAutoEmbeddingIndexGeneration;
 import com.xgen.mongot.index.definition.VectorIndexDefinition;
 import com.xgen.mongot.index.definition.VectorIndexDefinitionGeneration;
 import com.xgen.mongot.index.query.InvalidQueryException;
 import com.xgen.mongot.index.query.Query;
+import com.xgen.mongot.index.query.QueryExecutionContext;
 import com.xgen.mongot.index.query.QueryOptimizationFlags;
 import com.xgen.mongot.index.status.IndexStatus;
 import com.xgen.mongot.index.status.StaleStatusReason;
@@ -72,6 +78,7 @@ import org.bson.types.ObjectId;
 import org.junit.Assert;
 import org.junit.Test;
 import org.junit.runner.RunWith;
+import org.mockito.Mockito;
 import org.mockito.junit.MockitoJUnitRunner;
 import org.slf4j.LoggerFactory;
 
@@ -105,6 +112,22 @@ public class MongotCursorManagerImplTest {
         initializedIndexCatalog,
         mock(NamedScheduledExecutorService.class),
         metrics,
+        CursorIdSupplier.createDefault());
+  }
+
+  private static MongotCursorManagerImpl getCursorManager(SearchIndexReader reader) {
+    DefaultIndexCatalog indexCatalog = new DefaultIndexCatalog();
+    IndexGeneration indexGeneration = mockIndexGeneration();
+    indexCatalog.addIndex(indexGeneration);
+    InitializedIndexCatalog initializedIndexCatalog = new InitializedIndexCatalog();
+    var index = mockInitializedIndex(indexGeneration);
+    Mockito.lenient().when(index.getReader()).thenReturn(reader);
+    initializedIndexCatalog.addIndex(index);
+    return new MongotCursorManagerImpl(
+        indexCatalog,
+        initializedIndexCatalog,
+        mock(NamedScheduledExecutorService.class),
+        new MetricsFactory("factory", new SimpleMeterRegistry()),
         CursorIdSupplier.createDefault());
   }
 
@@ -229,6 +252,7 @@ public class MongotCursorManagerImplTest {
             MOCK_INDEX_COLLECTION_UUID,
             Optional.empty(),
             mockQuery(),
+            QueryExecutionContext.empty(),
             INTERMEDIATE_PROTOCOL_VERSION,
             QueryCursorOptions.empty(),
             QueryOptimizationFlags.DEFAULT_OPTIONS,
@@ -242,6 +266,46 @@ public class MongotCursorManagerImplTest {
         cursors.metaCursorId,
         CursorConfig.DEFAULT_BSON_SIZE_SOFT_LIMIT,
         QueryCursorOptions.empty());
+  }
+
+  @Test
+  public void newCursor_contextOfTheCaller_reachesTheReader() throws Exception {
+    var context = QueryExecutionContext.withDeadline(Optional.of(1_234L));
+    SearchIndexReader reader = mockIndexReader();
+    MongotCursorManagerImpl cursorManager = getCursorManager(reader);
+
+    cursorManager.newCursor(
+        MOCK_INDEX_DATABASE_NAME,
+        MOCK_INDEX_LAST_OBSERVED_COLLECTION_NAME,
+        MOCK_INDEX_COLLECTION_UUID,
+        Optional.empty(),
+        new CursorQuery.Search(mockQuery(), context),
+        QueryCursorOptions.empty(),
+        QueryOptimizationFlags.DEFAULT_OPTIONS,
+        Optional.empty());
+
+    verify(reader).query(any(), eq(context), any(), any(), any());
+  }
+
+  @Test
+  public void newIntermediateCursors_contextOfTheCaller_reachesTheReader() throws Exception {
+    var context = QueryExecutionContext.withDeadline(Optional.of(1_234L));
+    SearchIndexReader reader = mockIndexReader();
+    MongotCursorManagerImpl cursorManager = getCursorManager(reader);
+
+    cursorManager.newIntermediateCursors(
+        MOCK_INDEX_DATABASE_NAME,
+        MOCK_INDEX_LAST_OBSERVED_COLLECTION_NAME,
+        MOCK_INDEX_COLLECTION_UUID,
+        Optional.empty(),
+        mockQuery(),
+        context,
+        INTERMEDIATE_PROTOCOL_VERSION,
+        QueryCursorOptions.empty(),
+        QueryOptimizationFlags.DEFAULT_OPTIONS,
+        Optional.empty());
+
+    verify(reader).intermediateQuery(any(), eq(context), any(), any(), any());
   }
 
   @Test
@@ -274,6 +338,7 @@ public class MongotCursorManagerImplTest {
             MOCK_INDEX_COLLECTION_UUID,
             Optional.empty(),
             mockQuery(),
+            QueryExecutionContext.empty(),
             INTERMEDIATE_PROTOCOL_VERSION,
             QueryCursorOptions.empty(),
             QueryOptimizationFlags.DEFAULT_OPTIONS,
@@ -313,6 +378,7 @@ public class MongotCursorManagerImplTest {
             UUID.randomUUID(),
             Optional.empty(),
             mockQuery(),
+            QueryExecutionContext.empty(),
             INTERMEDIATE_PROTOCOL_VERSION,
             QueryCursorOptions.empty(),
             QueryOptimizationFlags.DEFAULT_OPTIONS,
@@ -486,6 +552,7 @@ public class MongotCursorManagerImplTest {
             MOCK_INDEX_COLLECTION_UUID,
             Optional.empty(),
             mockBadIndexNameQuery(),
+            QueryExecutionContext.empty(),
             INTERMEDIATE_PROTOCOL_VERSION,
             QueryCursorOptions.empty(),
             QueryOptimizationFlags.DEFAULT_OPTIONS,
@@ -549,6 +616,7 @@ public class MongotCursorManagerImplTest {
             MOCK_INDEX_COLLECTION_UUID,
             Optional.empty(),
             mockQuery(),
+            QueryExecutionContext.empty(),
             INTERMEDIATE_PROTOCOL_VERSION,
             QueryCursorOptions.empty(),
             QueryOptimizationFlags.DEFAULT_OPTIONS,
@@ -569,6 +637,7 @@ public class MongotCursorManagerImplTest {
             MOCK_INDEX_COLLECTION_UUID,
             Optional.empty(),
             mockQuery(),
+            QueryExecutionContext.empty(),
             INTERMEDIATE_PROTOCOL_VERSION,
             QueryCursorOptions.empty(),
             QueryOptimizationFlags.DEFAULT_OPTIONS,
@@ -608,6 +677,7 @@ public class MongotCursorManagerImplTest {
             MOCK_INDEX_COLLECTION_UUID,
             Optional.empty(),
             mockQuery(),
+            QueryExecutionContext.empty(),
             INTERMEDIATE_PROTOCOL_VERSION,
             QueryCursorOptions.empty(),
             QueryOptimizationFlags.DEFAULT_OPTIONS,
@@ -692,6 +762,7 @@ public class MongotCursorManagerImplTest {
             MOCK_INDEX_COLLECTION_UUID,
             Optional.empty(),
             mockQuery(),
+            QueryExecutionContext.empty(),
             INTERMEDIATE_PROTOCOL_VERSION,
             QueryCursorOptions.empty(),
             QueryOptimizationFlags.DEFAULT_OPTIONS,
@@ -778,6 +849,7 @@ public class MongotCursorManagerImplTest {
             MOCK_INDEX_COLLECTION_UUID,
             Optional.empty(),
             mockQuery(),
+            QueryExecutionContext.empty(),
             INTERMEDIATE_PROTOCOL_VERSION,
             QueryCursorOptions.empty(),
             QueryOptimizationFlags.DEFAULT_OPTIONS,
@@ -838,6 +910,7 @@ public class MongotCursorManagerImplTest {
             MOCK_INDEX_COLLECTION_UUID,
             Optional.empty(),
             mockQuery(),
+            QueryExecutionContext.empty(),
             INTERMEDIATE_PROTOCOL_VERSION,
             QueryCursorOptions.empty(),
             QueryOptimizationFlags.DEFAULT_OPTIONS,
@@ -940,6 +1013,7 @@ public class MongotCursorManagerImplTest {
             MOCK_INDEX_COLLECTION_UUID,
             Optional.empty(),
             mockQuery(),
+            QueryExecutionContext.empty(),
             INTERMEDIATE_PROTOCOL_VERSION,
             QueryCursorOptions.empty(),
             QueryOptimizationFlags.DEFAULT_OPTIONS,
@@ -952,6 +1026,7 @@ public class MongotCursorManagerImplTest {
             MOCK_INDEX_COLLECTION_UUID,
             Optional.empty(),
             mockQuery(),
+            QueryExecutionContext.empty(),
             INTERMEDIATE_PROTOCOL_VERSION,
             QueryCursorOptions.empty(),
             QueryOptimizationFlags.DEFAULT_OPTIONS,
@@ -1016,6 +1091,7 @@ public class MongotCursorManagerImplTest {
             MOCK_INDEX_COLLECTION_UUID,
             Optional.empty(),
             mockQuery(),
+            QueryExecutionContext.empty(),
             INTERMEDIATE_PROTOCOL_VERSION,
             QueryCursorOptions.empty(),
             QueryOptimizationFlags.DEFAULT_OPTIONS,
@@ -1096,6 +1172,7 @@ public class MongotCursorManagerImplTest {
             MOCK_INDEX_COLLECTION_UUID,
             Optional.empty(),
             mockQuery(),
+            QueryExecutionContext.empty(),
             INTERMEDIATE_PROTOCOL_VERSION,
             QueryCursorOptions.empty(),
             QueryOptimizationFlags.DEFAULT_OPTIONS,
@@ -1148,6 +1225,7 @@ public class MongotCursorManagerImplTest {
                 MOCK_INDEX_COLLECTION_UUID,
                 Optional.empty(),
                 mockQuery(),
+                QueryExecutionContext.empty(),
                 INTERMEDIATE_PROTOCOL_VERSION,
                 QueryCursorOptions.empty(),
                 QueryOptimizationFlags.DEFAULT_OPTIONS,
@@ -1302,6 +1380,7 @@ public class MongotCursorManagerImplTest {
             MOCK_INDEX_COLLECTION_UUID,
             Optional.empty(),
             mockQuery(),
+            QueryExecutionContext.empty(),
             INTERMEDIATE_PROTOCOL_VERSION,
             QueryCursorOptions.empty(),
             QueryOptimizationFlags.DEFAULT_OPTIONS,
@@ -1341,6 +1420,7 @@ public class MongotCursorManagerImplTest {
             MOCK_INDEX_COLLECTION_UUID,
             Optional.empty(),
             mockQuery(),
+            QueryExecutionContext.empty(),
             INTERMEDIATE_PROTOCOL_VERSION,
             QueryCursorOptions.empty(),
             QueryOptimizationFlags.DEFAULT_OPTIONS,
@@ -1387,6 +1467,7 @@ public class MongotCursorManagerImplTest {
             MOCK_INDEX_COLLECTION_UUID,
             Optional.empty(),
             mockQuery(),
+            QueryExecutionContext.empty(),
             INTERMEDIATE_PROTOCOL_VERSION,
             QueryCursorOptions.empty(),
             QueryOptimizationFlags.DEFAULT_OPTIONS,
@@ -1454,6 +1535,7 @@ public class MongotCursorManagerImplTest {
                                   MOCK_INDEX_COLLECTION_UUID,
                                   Optional.empty(),
                                   mockQuery(),
+                                  QueryExecutionContext.empty(),
                                   INTERMEDIATE_PROTOCOL_VERSION,
                                   QueryCursorOptions.empty(),
                                   QueryOptimizationFlags.DEFAULT_OPTIONS,
@@ -1656,6 +1738,7 @@ public class MongotCursorManagerImplTest {
                         MOCK_INDEX_COLLECTION_UUID,
                         Optional.empty(),
                         mockQuery(),
+                        QueryExecutionContext.empty(),
                         INTERMEDIATE_PROTOCOL_VERSION,
                         QueryCursorOptions.empty(),
                         QueryOptimizationFlags.DEFAULT_OPTIONS,
@@ -1779,6 +1862,7 @@ public class MongotCursorManagerImplTest {
             MOCK_INDEX_COLLECTION_UUID,
             Optional.empty(),
             mockQuery(),
+            QueryExecutionContext.empty(),
             INTERMEDIATE_PROTOCOL_VERSION,
             QueryCursorOptions.empty(),
             QueryOptimizationFlags.DEFAULT_OPTIONS,
@@ -1793,6 +1877,7 @@ public class MongotCursorManagerImplTest {
             MOCK_INDEX_COLLECTION_UUID,
             Optional.empty(),
             mockQuery(),
+            QueryExecutionContext.empty(),
             INTERMEDIATE_PROTOCOL_VERSION,
             QueryCursorOptions.empty(),
             QueryOptimizationFlags.DEFAULT_OPTIONS,
@@ -1864,6 +1949,7 @@ public class MongotCursorManagerImplTest {
             MOCK_INDEX_COLLECTION_UUID,
             Optional.empty(),
             mockQuery(),
+            QueryExecutionContext.empty(),
             INTERMEDIATE_PROTOCOL_VERSION,
             QueryCursorOptions.empty(),
             QueryOptimizationFlags.DEFAULT_OPTIONS,
@@ -1875,6 +1961,7 @@ public class MongotCursorManagerImplTest {
             MOCK_INDEX_COLLECTION_UUID,
             Optional.empty(),
             mockQuery(),
+            QueryExecutionContext.empty(),
             INTERMEDIATE_PROTOCOL_VERSION,
             QueryCursorOptions.empty(),
             QueryOptimizationFlags.DEFAULT_OPTIONS,

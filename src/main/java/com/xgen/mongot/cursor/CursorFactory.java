@@ -18,6 +18,7 @@ import com.xgen.mongot.index.VectorIndexReader;
 import com.xgen.mongot.index.autoembedding.InitializedMaterializedViewIndex;
 import com.xgen.mongot.index.lucene.EmptySearchBatchProducer;
 import com.xgen.mongot.index.query.InvalidQueryException;
+import com.xgen.mongot.index.query.QueryExecutionContext;
 import com.xgen.mongot.index.query.QueryOptimizationFlags;
 import com.xgen.mongot.index.query.SearchQuery;
 import com.xgen.mongot.index.status.IndexStatus;
@@ -102,12 +103,17 @@ class CursorFactory {
       BatchProducer batchProducer;
       MetaResults metaResults;
       switch (cursorQuery) {
-        case CursorQuery.Search(var query) -> {
+        case CursorQuery.Search(var query, var context) -> {
           var r =
               index
                   .asSearchIndex()
                   .getReader()
-                  .query(query, queryCursorOptions, batchSizeStrategy, queryOptimizationFlags);
+                  .query(
+                      query,
+                      context,
+                      queryCursorOptions,
+                      batchSizeStrategy,
+                      queryOptimizationFlags);
           batchProducer = r.searchBatchProducer;
           metaResults = r.metaResults;
         }
@@ -136,6 +142,7 @@ class CursorFactory {
       String namespace,
       InitializedSearchIndex index,
       SearchQuery query,
+      QueryExecutionContext context,
       QueryCursorOptions queryCursorOptions,
       QueryOptimizationFlags queryOptimizationFlags)
       throws IndexUnavailableException, IOException, InvalidQueryException, InterruptedException {
@@ -158,7 +165,11 @@ class CursorFactory {
         index
             .getReader()
             .intermediateQuery(
-                query, queryCursorOptions, searchBatchSizeStrategy, queryOptimizationFlags);
+                query,
+                context,
+                queryCursorOptions,
+                searchBatchSizeStrategy,
+                queryOptimizationFlags);
 
     long resultCursorId = this.cursorIdSupplier.nextId();
 

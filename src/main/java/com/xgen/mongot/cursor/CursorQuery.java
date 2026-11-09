@@ -14,7 +14,7 @@ public sealed interface CursorQuery {
   /** Returns the underlying {@link Query} for use in stats tracking, index routing, etc. */
   Query getQuery();
 
-  record Search(Query query) implements CursorQuery {
+  record Search(Query query, QueryExecutionContext context) implements CursorQuery {
     @Override
     public Query getQuery() {
       return this.query;

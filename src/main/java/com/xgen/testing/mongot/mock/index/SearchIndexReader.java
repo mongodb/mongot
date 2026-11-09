@@ -23,9 +23,9 @@ public class SearchIndexReader {
     var indexReader = mock(com.xgen.mongot.index.SearchIndexReader.class);
 
     try {
-      when(indexReader.query(any(), any(), any(), any()))
+      when(indexReader.query(any(), any(), any(), any(), any()))
           .thenAnswer(ignored -> BatchProducer.mockSearchResultBatchProducer(numFullBatches));
-      when(indexReader.intermediateQuery(any(), any(), any(), any()))
+      when(indexReader.intermediateQuery(any(), any(), any(), any(), any()))
           .thenAnswer(
               ignored -> BatchProducer.mockIntermediateSearchResultBatchProducer(numFullBatches));
     } catch (IOException | InvalidQueryException | InterruptedException e) {
@@ -40,7 +40,7 @@ public class SearchIndexReader {
     var indexReader = mock(com.xgen.mongot.index.SearchIndexReader.class);
 
     try {
-      when(indexReader.intermediateQuery(any(), any(), any(), any()))
+      when(indexReader.intermediateQuery(any(), any(), any(), any(), any()))
           .thenAnswer(
               ignored ->
                   BatchProducer.mockIntermediateSearchResultBatchProducer(

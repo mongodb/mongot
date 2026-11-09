@@ -12,6 +12,7 @@ import com.xgen.mongot.index.ReaderClosedException;
 import com.xgen.mongot.index.lucene.explain.tracing.ExplainQueryState;
 import com.xgen.mongot.index.query.InvalidQueryException;
 import com.xgen.mongot.index.query.Query;
+import com.xgen.mongot.index.query.QueryExecutionContext;
 import com.xgen.mongot.index.query.QueryOptimizationFlags;
 import com.xgen.mongot.index.query.SearchQuery;
 import com.xgen.mongot.util.Bytes;
@@ -111,6 +112,7 @@ class IndexCursorManagerImpl implements IndexCursorManager {
   public IntermediateSearchCursorInfo createIntermediateCursors(
       String namespace,
       SearchQuery query,
+      QueryExecutionContext context,
       int intermediateVersion,
       QueryCursorOptions queryCursorOptions,
       QueryOptimizationFlags queryOptimizationFlags)
@@ -125,7 +127,7 @@ class IndexCursorManagerImpl implements IndexCursorManager {
 
       var cursorInfo =
           this.cursorFactory.createIntermediateCursors(
-              namespace, searchIndex, query, queryCursorOptions, queryOptimizationFlags);
+              namespace, searchIndex, query, context, queryCursorOptions, queryOptimizationFlags);
 
       long searchCursorId = cursorInfo.searchCursor.getId();
       long metaCursorId = cursorInfo.metaCursor.getId();
