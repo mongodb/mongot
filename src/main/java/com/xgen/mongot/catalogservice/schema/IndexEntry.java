@@ -3,9 +3,9 @@ package com.xgen.mongot.catalogservice.schema;
 import com.mongodb.client.model.Updates;
 import com.xgen.mongot.index.definition.IndexDefinition;
 import com.xgen.mongot.util.bson.parser.BsonDocumentBuilder;
+import com.xgen.mongot.util.bson.parser.BsonDocumentParser;
 import com.xgen.mongot.util.bson.parser.BsonParseException;
 import com.xgen.mongot.util.bson.parser.DocumentEncodable;
-import com.xgen.mongot.util.bson.parser.DocumentParser;
 import com.xgen.mongot.util.bson.parser.Field;
 import java.util.Objects;
 import java.util.Optional;
@@ -92,12 +92,15 @@ public record IndexEntry(
     return Updates.set(Fields.DEFINITION.getName(), definition.toBson()).toBsonDocument();
   }
 
-  public static IndexEntry fromBson(DocumentParser parser) throws BsonParseException {
-    return new IndexEntry(
-        parser.getField(Fields.INDEX_KEY).unwrap(),
-        parser.getField(Fields.ID).unwrap(),
-        parser.getField(Fields.VERSION).unwrap(),
-        parser.getField(Fields.DEFINITION).unwrap(),
-        parser.getField(Fields.CUSTOMER_DEFINITION).unwrap());
+  /** Parses an entry, allowing unknown fields. */
+  public static IndexEntry fromBson(BsonDocument document) throws BsonParseException {
+    try (var parser = BsonDocumentParser.fromRoot(document).allowUnknownFields(true).build()) {
+      return new IndexEntry(
+          parser.getField(Fields.INDEX_KEY).unwrap(),
+          parser.getField(Fields.ID).unwrap(),
+          parser.getField(Fields.VERSION).unwrap(),
+          parser.getField(Fields.DEFINITION).unwrap(),
+          parser.getField(Fields.CUSTOMER_DEFINITION).unwrap());
+    }
   }
 }

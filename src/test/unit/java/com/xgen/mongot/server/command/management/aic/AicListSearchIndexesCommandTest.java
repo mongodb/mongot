@@ -256,7 +256,7 @@ public class AicListSearchIndexesCommandTest {
 
     assertEquals(0, response.getInt32("ok").getValue());
     assertEquals(Errors.COMMAND_FAILED.code, response.getInt32("code").getValue());
-    assertEquals("Error processing request.", response.getString("errmsg").getValue());
+    assertEquals("Test exception", response.getString("errmsg").getValue());
   }
 
   @Test
@@ -534,7 +534,7 @@ public class AicListSearchIndexesCommandTest {
     // Should return an error
     assertEquals(0, response.getInt32("ok").getValue());
     assertEquals(Errors.COMMAND_FAILED.code, response.getInt32("code").getValue());
-    assertEquals("Error processing request.", response.getString("errmsg").getValue());
+    assertEquals("Failed to fetch server state", response.getString("errmsg").getValue());
   }
 
   @Test
@@ -562,7 +562,7 @@ public class AicListSearchIndexesCommandTest {
     // Should return an error
     assertEquals(0, response.getInt32("ok").getValue());
     assertEquals(Errors.COMMAND_FAILED.code, response.getInt32("code").getValue());
-    assertEquals("Error processing request.", response.getString("errmsg").getValue());
+    assertEquals("Failed to fetch index stats", response.getString("errmsg").getValue());
   }
 
   @Test

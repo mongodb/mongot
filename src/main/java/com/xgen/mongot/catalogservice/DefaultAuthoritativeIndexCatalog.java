@@ -106,12 +106,14 @@ public class DefaultAuthoritativeIndexCatalog implements AuthoritativeIndexCatal
 
   private static Stream<IndexEntry> parseToStream(BsonDocument document) {
     try {
-      return Stream.of(IndexEntry.fromBson(BsonDocumentParser.fromRoot(document).build()));
+      return Stream.of(IndexEntry.fromBson(document));
     } catch (BsonParseException e) {
-      LOG.atWarn()
+      LOG.atError()
           .addKeyValue("document", document)
           .setCause(e)
-          .log("Ignoring unparsable document from Authoritative Index Catalog");
+          .log(
+              "Failed to parse a document from the Authoritative Index Catalog. Check the corrupt"
+                  + " document.");
       return Stream.empty();
     }
   }

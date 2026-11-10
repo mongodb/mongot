@@ -122,7 +122,7 @@ public class AicListSearchIndexesCommand implements Command {
       matchingIndexesAndStats = getMatchingIndexesAndStats();
     } catch (MetadataServiceException e) {
       LOG.atWarn().setCause(e).log("metadata service exception processing list search indexes");
-      return MessageUtils.createError(Errors.COMMAND_FAILED, "Error processing request.");
+      return MessageUtils.createError(Errors.COMMAND_FAILED, e.getMessage());
     }
 
     List<BsonDocument> responseData = populateResponseData(matchingIndexesAndStats);
