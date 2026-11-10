@@ -1,6 +1,5 @@
 package com.xgen.mongot.util.mongodb;
 
-import com.google.common.annotations.VisibleForTesting;
 import com.mongodb.ReadConcern;
 import com.mongodb.client.model.Aggregates;
 import com.xgen.mongot.util.mongodb.serialization.AggregateCommandProxy;
@@ -14,7 +13,6 @@ import org.bson.BsonString;
 import org.bson.BsonTimestamp;
 import org.bson.BsonValue;
 import org.bson.conversions.Bson;
-import org.jetbrains.annotations.TestOnly;
 
 /**
  * See mongodb aggregation command docs for details:
@@ -188,8 +186,6 @@ public class CollectionScanAggregateCommand {
     return this.lastScannedId;
   }
 
-  @TestOnly
-  @VisibleForTesting
   public Optional<BsonDocument> getStartAt() {
     return this.startAt;
   }

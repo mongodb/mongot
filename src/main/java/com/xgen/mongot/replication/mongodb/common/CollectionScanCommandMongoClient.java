@@ -244,7 +244,17 @@ public abstract class CollectionScanCommandMongoClient<E extends Exception>
   // throw an MongoCommandException to restart the initial sync with _id scan
   // This step makes mongot fault-tolerant from server bugs
   void checkResponse(Optional<BsonDocument> resumeToken) throws MongoCommandException {
-    if (this.postBatchResumeToken.isPresent()) {
+    checkResponse(resumeToken, this.postBatchResumeToken);
+  }
+
+  // Same check as above, but against an explicit previous token rather than
+  // this.postBatchResumeToken. Needed for the first batch of a resumed scan: at that point
+  // this.postBatchResumeToken is still empty (it's only populated from a prior batch of the same
+  // client instance), so the resumed batch must instead be checked against the $_startAt token we
+  // asked the server to resume from.
+  void checkResponse(Optional<BsonDocument> resumeToken, Optional<BsonDocument> previousResumeToken)
+      throws MongoCommandException {
+    if (previousResumeToken.isPresent()) {
       if (resumeToken.isEmpty()) {
         throw getMissingFieldMongoCommandException("postBatchResumeToken");
       }
@@ -255,7 +265,7 @@ public abstract class CollectionScanCommandMongoClient<E extends Exception>
       if (initialSyncId == null || !initialSyncId.isBinary()) {
         throw getMissingFieldMongoCommandException("initialSyncId");
       }
-      if (!initialSyncId.equals(this.postBatchResumeToken.get().get(INITIAL_SYNC_ID_FIELD))) {
+      if (!initialSyncId.equals(previousResumeToken.get().get(INITIAL_SYNC_ID_FIELD))) {
         throw InitialSyncException.initialSyncIdMismatch();
       }
     }

@@ -96,7 +96,11 @@ public class AggregateCommandCollectionScanMongoClient<E extends Exception>
                   && responseProxy.getCursor().getPostResumeToken().isEmpty()) {
                 throw getMissingFieldMongoCommandException("postBatchResumeToken");
               }
-              checkResponse(responseProxy.getCursor().getPostResumeToken());
+              // this.postBatchResumeToken is still empty at this point (it's only set below, from
+              // this response), so on a resumed scan check the first batch against the $_startAt
+              // token we asked the server to resume from instead.
+              checkResponse(
+                  responseProxy.getCursor().getPostResumeToken(), this.command.getStartAt());
               return responseProxy;
             });
 

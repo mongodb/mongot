@@ -15,6 +15,7 @@ java_test_suite(
         "ChangeStreamPartitionTest.java",
         "ChangeStreamResumeInfoTest.java",
         "ChangeStreamsTest.java",
+        "CollectionScanCommandMongoClientTest.java",
         "CustomVectorEngineIndexingWorkSchedulerTest.java",
         "DecodingWorkSchedulerTest.java",
         "DefaultChangeStreamMongoClientTest.java",
