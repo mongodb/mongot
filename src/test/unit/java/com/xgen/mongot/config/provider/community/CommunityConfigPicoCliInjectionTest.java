@@ -2,6 +2,7 @@ package com.xgen.mongot.config.provider.community;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 import com.google.common.net.HostAndPort;
 import com.mongodb.Tag;
@@ -10,6 +11,7 @@ import com.xgen.mongot.util.DeploymentEnvironment;
 import com.xgen.mongot.util.bson.parser.BsonDocumentParser;
 import com.xgen.mongot.util.bson.parser.BsonParseException;
 import com.xgen.mongot.util.bson.parser.PermissiveBsonParseContext;
+import java.net.URI;
 import java.nio.file.Path;
 import java.util.List;
 import java.util.Map;
@@ -155,6 +157,73 @@ public class CommunityConfigPicoCliInjectionTest {
     "user",
     "--replicaSetScramAuthPasswordFile",
     "replicaSet.passwd",
+  };
+
+  /**
+   * The smallest CLI option set that builds a valid Enterprise {@link CommunityConfig} using OIDC
+   * auth, which is Enterprise-edition-gated. Every OIDC field is supplied on the command line.
+   */
+  private static final String[] OIDC_CLI_OPTIONS = {
+    "--storageDataPath",
+    "data/mongot",
+    "--serverGrpcAddress",
+    "localhost:27027",
+    "--replicaSetHostPorts",
+    "mongod1:27017",
+    "--replicaSetOidcEnvironment",
+    "custom",
+    "--replicaSetOidcTokenEndpoint",
+    "https://idp.example.com/token",
+    "--replicaSetOidcClientId",
+    "search-sync-source",
+    "--replicaSetOidcClientSecretFile",
+    "/etc/mongot/client-secret",
+    "--replicaSetOidcIdpCaFile",
+    "/etc/mongot/idp-ca.pem",
+    "--replicaSetOidcScope",
+    "openid",
+    "--replicaSetOidcAudience",
+    "mongodb-search",
+    "--replicaSetOidcResource",
+    "https://mongodb.example.com",
+    "--replicaSetOidcTlsCertificateKeyFile",
+    "/etc/mongot/oidc.pem",
+    "--replicaSetOidcTlsCertificateKeyFilePasswordFile",
+    "/etc/mongot/oidc-pass.pem",
+    "--replicaSetOidcTlsCaFile",
+    "/etc/mongot/ca.pem",
+  };
+
+  /**
+   * The router-side counterpart to {@link #OIDC_CLI_OPTIONS}: the same OIDC fields supplied for the
+   * {@code syncSource.router} block. Both connection blocks may use OIDC at once, since the
+   * single-mechanism rule applies per block.
+   */
+  private static final String[] ROUTER_OIDC_CLI_OPTIONS = {
+    "--routerHostPorts",
+    "mongos:27017",
+    "--routerOidcEnvironment",
+    "custom",
+    "--routerOidcTokenEndpoint",
+    "https://idp.example.com/token",
+    "--routerOidcClientId",
+    "search-sync-source",
+    "--routerOidcClientSecretFile",
+    "/etc/mongot/client-secret",
+    "--routerOidcIdpCaFile",
+    "/etc/mongot/idp-ca.pem",
+    "--routerOidcScope",
+    "openid",
+    "--routerOidcAudience",
+    "mongodb-search",
+    "--routerOidcResource",
+    "https://mongodb.example.com",
+    "--routerOidcTlsCertificateKeyFile",
+    "/etc/mongot/oidc.pem",
+    "--routerOidcTlsCertificateKeyFilePasswordFile",
+    "/etc/mongot/oidc-pass.pem",
+    "--routerOidcTlsCaFile",
+    "/etc/mongot/ca.pem",
   };
 
   private static Map<String, BsonValue> cliValues(String... args) {
@@ -413,6 +482,66 @@ public class CommunityConfigPicoCliInjectionTest {
     CommunityConfig roundTripped = parse(config.toBson());
 
     assertEquals(config, roundTripped);
+  }
+
+  @Test
+  public void readFromFile_emptyYamlAndOidcCliOptions_enterpriseRuntime_parsesTypedConfig()
+      throws Exception {
+    CommunityConfig config =
+        CommunityConfig.readFromFile(
+                EMPTY_CONFIG,
+                cliValues(OIDC_CLI_OPTIONS, ROUTER_OIDC_CLI_OPTIONS),
+                Optional.of(DeploymentEnvironment.ENTERPRISE))
+            .config();
+
+    var replicaSet = config.syncSourceConfig().replicaSet();
+    assertTrue("replicaSet should use oidc auth", replicaSet.oidc().isPresent());
+    CustomOidcConfig oidc = (CustomOidcConfig) replicaSet.oidc().get();
+    assertEquals(OidcConfig.Environment.CUSTOM, oidc.environment());
+    assertEquals(URI.create("https://idp.example.com/token"), oidc.tokenEndpoint());
+    assertEquals("search-sync-source", oidc.clientId());
+    assertEquals(Path.of("/etc/mongot/client-secret"), oidc.clientSecretFile());
+    assertEquals(Path.of("/etc/mongot/idp-ca.pem"), oidc.idpCaFile());
+    assertEquals("openid", oidc.scope().get());
+    assertEquals("mongodb-search", oidc.audience().get());
+    assertEquals("https://mongodb.example.com", oidc.resource().get());
+    assertEquals(Path.of("/etc/mongot/oidc.pem"), oidc.tls().tlsCertificateKeyFile().get());
+    assertEquals(
+        Path.of("/etc/mongot/oidc-pass.pem"), oidc.tls().tlsCertificateKeyFilePasswordFile().get());
+    assertEquals(Path.of("/etc/mongot/ca.pem"), oidc.tls().caFile().get());
+
+    var router = config.syncSourceConfig().router().get();
+    assertTrue("router should use oidc auth", router.oidc().isPresent());
+    CustomOidcConfig routerOidc = (CustomOidcConfig) router.oidc().get();
+    assertEquals(OidcConfig.Environment.CUSTOM, routerOidc.environment());
+    assertEquals(URI.create("https://idp.example.com/token"), routerOidc.tokenEndpoint());
+    assertEquals("search-sync-source", routerOidc.clientId());
+    assertEquals(Path.of("/etc/mongot/client-secret"), routerOidc.clientSecretFile());
+    assertEquals(Path.of("/etc/mongot/idp-ca.pem"), routerOidc.idpCaFile());
+    assertEquals("openid", routerOidc.scope().get());
+    assertEquals("mongodb-search", routerOidc.audience().get());
+    assertEquals("https://mongodb.example.com", routerOidc.resource().get());
+    assertEquals(Path.of("/etc/mongot/oidc.pem"), routerOidc.tls().tlsCertificateKeyFile().get());
+    assertEquals(
+        Path.of("/etc/mongot/oidc-pass.pem"),
+        routerOidc.tls().tlsCertificateKeyFilePasswordFile().get());
+    assertEquals(Path.of("/etc/mongot/ca.pem"), routerOidc.tls().caFile().get());
+  }
+
+  @Test
+  public void readFromFile_emptyYamlAndOidcCliOptions_communityRuntime_failsWithEditionError() {
+    BsonParseException e =
+        assertThrows(
+            BsonParseException.class,
+            () ->
+                CommunityConfig.readFromFile(
+                    EMPTY_CONFIG,
+                    cliValues(OIDC_CLI_OPTIONS, ROUTER_OIDC_CLI_OPTIONS),
+                    Optional.of(DeploymentEnvironment.COMMUNITY)));
+
+    assertTrue(
+        "expected the community edition error, got: " + e.getMessage(),
+        e.getMessage().endsWith("is not supported in the COMMUNITY edition"));
   }
 
   @Test

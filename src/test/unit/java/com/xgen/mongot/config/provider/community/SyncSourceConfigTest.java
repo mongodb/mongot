@@ -164,6 +164,109 @@ public class SyncSourceConfigTest {
   }
 
   @Test
+  public void cliOptionRegistry_traverse_withAllReplicaSetOidcOptions_returnsYamlPaths() {
+    RootConfigTestRegistry rootRegistry = new RootConfigTestRegistry();
+    SyncSourceConfig.SyncSourceConfigCliOptionRegistry registry =
+        rootRegistry.syncSourceConfigCliOptionRegistry;
+    OidcConfig.ReplicaSetOidcConfigCliOptionRegistry oidc =
+        registry.replicaSetConfigCliOptionRegistry.oidcConfigCliOptionRegistry;
+    oidc.environment = Optional.of("custom");
+    oidc.tokenEndpoint = Optional.of("https://idp.example.com/token");
+    oidc.clientId = Optional.of("search-sync-source");
+    oidc.clientSecretFile = Optional.of(Path.of("/etc/mongot/client-secret"));
+    oidc.idpCaFile = Optional.of(Path.of("/etc/mongot/idp-ca.pem"));
+    oidc.scope = Optional.of("openid");
+    oidc.audience = Optional.of("mongodb-search");
+    oidc.resource = Optional.of("https://mongodb.example.com");
+    oidc.tlsCliOptionRegistry.tlsCertificateKeyFile = Optional.of(Path.of("/etc/mongot/oidc.pem"));
+    oidc.tlsCliOptionRegistry.tlsCertificateKeyFilePasswordFile =
+        Optional.of(Path.of("/etc/mongot/oidc.pem.passwd"));
+    oidc.tlsCliOptionRegistry.caFile = Optional.of(Path.of("/etc/mongot/ca.pem"));
+
+    Map<String, BsonValue> cliValues = rootRegistry.traverse();
+
+    assertEquals(11, cliValues.size());
+    assertEquals(new BsonString("custom"), cliValues.get("syncSource.replicaSet.oidc.environment"));
+    assertEquals(
+        new BsonString("https://idp.example.com/token"),
+        cliValues.get("syncSource.replicaSet.oidc.tokenEndpoint"));
+    assertEquals(
+        new BsonString("search-sync-source"), cliValues.get("syncSource.replicaSet.oidc.clientId"));
+    assertEquals(
+        new BsonString("/etc/mongot/client-secret"),
+        cliValues.get("syncSource.replicaSet.oidc.clientSecretFile"));
+    assertEquals(
+        new BsonString("/etc/mongot/idp-ca.pem"),
+        cliValues.get("syncSource.replicaSet.oidc.idpCaFile"));
+    assertEquals(new BsonString("openid"), cliValues.get("syncSource.replicaSet.oidc.scope"));
+    assertEquals(
+        new BsonString("mongodb-search"), cliValues.get("syncSource.replicaSet.oidc.audience"));
+    assertEquals(
+        new BsonString("https://mongodb.example.com"),
+        cliValues.get("syncSource.replicaSet.oidc.resource"));
+    assertEquals(
+        new BsonString("/etc/mongot/oidc.pem"),
+        cliValues.get("syncSource.replicaSet.oidc.tls.tlsCertificateKeyFile"));
+    assertEquals(
+        new BsonString("/etc/mongot/oidc.pem.passwd"),
+        cliValues.get("syncSource.replicaSet.oidc.tls.tlsCertificateKeyFilePasswordFile"));
+    assertEquals(
+        new BsonString("/etc/mongot/ca.pem"),
+        cliValues.get("syncSource.replicaSet.oidc.tls.caFile"));
+  }
+
+  @Test
+  public void cliOptionRegistry_traverse_withAllRouterOidcOptions_returnsYamlPaths() {
+    RootConfigTestRegistry rootRegistry = new RootConfigTestRegistry();
+    SyncSourceConfig.SyncSourceConfigCliOptionRegistry registry =
+        rootRegistry.syncSourceConfigCliOptionRegistry;
+    OidcConfig.RouterOidcConfigCliOptionRegistry oidc =
+        registry.routerConfigCliOptionRegistry.oidcConfigCliOptionRegistry;
+    oidc.environment = Optional.of("custom");
+    oidc.tokenEndpoint = Optional.of("https://idp.example.com/token");
+    oidc.clientId = Optional.of("search-sync-source");
+    oidc.clientSecretFile = Optional.of(Path.of("/etc/mongot/client-secret"));
+    oidc.idpCaFile = Optional.of(Path.of("/etc/mongot/idp-ca.pem"));
+    oidc.scope = Optional.of("openid");
+    oidc.audience = Optional.of("mongodb-search");
+    oidc.resource = Optional.of("https://mongodb.example.com");
+    oidc.tlsCliOptionRegistry.tlsCertificateKeyFile = Optional.of(Path.of("/etc/mongot/oidc.pem"));
+    oidc.tlsCliOptionRegistry.tlsCertificateKeyFilePasswordFile =
+        Optional.of(Path.of("/etc/mongot/oidc.pem.passwd"));
+    oidc.tlsCliOptionRegistry.caFile = Optional.of(Path.of("/etc/mongot/ca.pem"));
+
+    Map<String, BsonValue> cliValues = rootRegistry.traverse();
+
+    assertEquals(11, cliValues.size());
+    assertEquals(new BsonString("custom"), cliValues.get("syncSource.router.oidc.environment"));
+    assertEquals(
+        new BsonString("https://idp.example.com/token"),
+        cliValues.get("syncSource.router.oidc.tokenEndpoint"));
+    assertEquals(
+        new BsonString("search-sync-source"), cliValues.get("syncSource.router.oidc.clientId"));
+    assertEquals(
+        new BsonString("/etc/mongot/client-secret"),
+        cliValues.get("syncSource.router.oidc.clientSecretFile"));
+    assertEquals(
+        new BsonString("/etc/mongot/idp-ca.pem"),
+        cliValues.get("syncSource.router.oidc.idpCaFile"));
+    assertEquals(new BsonString("openid"), cliValues.get("syncSource.router.oidc.scope"));
+    assertEquals(
+        new BsonString("mongodb-search"), cliValues.get("syncSource.router.oidc.audience"));
+    assertEquals(
+        new BsonString("https://mongodb.example.com"),
+        cliValues.get("syncSource.router.oidc.resource"));
+    assertEquals(
+        new BsonString("/etc/mongot/oidc.pem"),
+        cliValues.get("syncSource.router.oidc.tls.tlsCertificateKeyFile"));
+    assertEquals(
+        new BsonString("/etc/mongot/oidc.pem.passwd"),
+        cliValues.get("syncSource.router.oidc.tls.tlsCertificateKeyFilePasswordFile"));
+    assertEquals(
+        new BsonString("/etc/mongot/ca.pem"), cliValues.get("syncSource.router.oidc.tls.caFile"));
+  }
+
+  @Test
   public void replicationReaderCliOptionRegistry_traverse_withReadPreference_returnsYamlPath() {
     RootConfigTestRegistry rootRegistry = new RootConfigTestRegistry();
     rootRegistry

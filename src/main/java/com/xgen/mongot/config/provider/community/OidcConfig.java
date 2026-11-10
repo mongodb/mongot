@@ -1,6 +1,7 @@
 package com.xgen.mongot.config.provider.community;
 
 import com.google.errorprone.annotations.Var;
+import com.xgen.mongot.config.provider.cli.CliOptionRegistry;
 import com.xgen.mongot.util.DeploymentEnvironment;
 import com.xgen.mongot.util.bson.parser.BsonDocumentBuilder;
 import com.xgen.mongot.util.bson.parser.BsonDocumentParser;
@@ -9,12 +10,14 @@ import com.xgen.mongot.util.bson.parser.DocumentEncodable;
 import com.xgen.mongot.util.bson.parser.DocumentParser;
 import com.xgen.mongot.util.bson.parser.Field;
 import com.xgen.mongot.util.bson.parser.PermissiveBsonParseContext;
+import java.nio.file.Path;
 import java.util.List;
 import java.util.Optional;
 import org.bson.BsonDocument;
 import org.bson.BsonValue;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import picocli.CommandLine;
 
 /**
  * Common interface for OIDC authentication configuration. The {@code environment} field
@@ -60,6 +63,198 @@ public sealed interface OidcConfig extends DocumentEncodable permits CustomOidcC
             .disallowUnknownFields()
             .edition(DeploymentEnvironment.ENTERPRISE)
             .required();
+  }
+
+  /** The {@link CliOptionRegistry} for the oidc block within syncSource.replicaSet. */
+  public static final class ReplicaSetOidcConfigCliOptionRegistry extends CliOptionRegistry {
+    @CommandLine.Option(
+        names = "--replicaSetOidcEnvironment",
+        description = "OIDC environment; only \"custom\" is supported")
+    public Optional<String> environment = Optional.empty();
+
+    @CommandLine.Option(
+        names = "--replicaSetOidcTokenEndpoint",
+        description = "URI of the identity provider's token endpoint")
+    public Optional<String> tokenEndpoint = Optional.empty();
+
+    @CommandLine.Option(
+        names = "--replicaSetOidcClientId",
+        description = "Client identifier registered with the identity provider")
+    public Optional<String> clientId = Optional.empty();
+
+    @CommandLine.Option(
+        names = "--replicaSetOidcClientSecretFile",
+        description =
+            "Path to the file that contains the client secret used to authenticate with the "
+                + "identity provider")
+    public Optional<Path> clientSecretFile = Optional.empty();
+
+    @CommandLine.Option(
+        names = "--replicaSetOidcIdpCaFile",
+        description =
+            "Certificate Authority (CA) file that verifies the TLS certificate presented by the "
+                + "identity provider's token endpoint")
+    public Optional<Path> idpCaFile = Optional.empty();
+
+    @CommandLine.Option(
+        names = "--replicaSetOidcScope",
+        description = "OAuth scope to request when acquiring a token")
+    public Optional<String> scope = Optional.empty();
+
+    @CommandLine.Option(
+        names = "--replicaSetOidcAudience",
+        description = "Audience form parameter sent on the token request")
+    public Optional<String> audience = Optional.empty();
+
+    @CommandLine.Option(
+        names = "--replicaSetOidcResource",
+        description =
+            "RFC 8707 resource indicator, sent as the resource form parameter on the token request")
+    public Optional<String> resource = Optional.empty();
+
+    @CommandLine.Mixin
+    public ReplicaSetOidcTlsConfigCliOptionRegistry tlsCliOptionRegistry =
+        new ReplicaSetOidcTlsConfigCliOptionRegistry();
+
+    public ReplicaSetOidcConfigCliOptionRegistry() {
+      addStringLeafValue(OidcConfig.Fields.ENVIRONMENT, () -> this.environment);
+      addStringLeafValue(CustomOidcConfig.Fields.TOKEN_ENDPOINT, () -> this.tokenEndpoint);
+      addStringLeafValue(CustomOidcConfig.Fields.CLIENT_ID, () -> this.clientId);
+      addPathLeafValue(CustomOidcConfig.Fields.CLIENT_SECRET_FILE, () -> this.clientSecretFile);
+      addPathLeafValue(CustomOidcConfig.Fields.IDP_CA_FILE, () -> this.idpCaFile);
+      addStringLeafValue(CustomOidcConfig.Fields.SCOPE, () -> this.scope);
+      addStringLeafValue(CustomOidcConfig.Fields.AUDIENCE, () -> this.audience);
+      addStringLeafValue(CustomOidcConfig.Fields.RESOURCE, () -> this.resource);
+      addChildRegistry(OidcConfig.Fields.TLS, this.tlsCliOptionRegistry);
+    }
+  }
+
+  /** The {@link CliOptionRegistry} for the tls block within syncSource.replicaSet.oidc. */
+  public static final class ReplicaSetOidcTlsConfigCliOptionRegistry extends CliOptionRegistry {
+    @CommandLine.Option(
+        names = "--replicaSetOidcTlsCertificateKeyFile",
+        description =
+            "Path to the PEM file that contains the TLS client certificate and private key "
+                + "that mongot presents to mongod")
+    public Optional<Path> tlsCertificateKeyFile = Optional.empty();
+
+    @CommandLine.Option(
+        names = "--replicaSetOidcTlsCertificateKeyFilePasswordFile",
+        description =
+            "Path to the file that contains the password to decrypt the certificate key file "
+                + "specified in replicaSetOidcTlsCertificateKeyFile")
+    public Optional<Path> tlsCertificateKeyFilePasswordFile = Optional.empty();
+
+    @CommandLine.Option(
+        names = "--replicaSetOidcTlsCaFile",
+        description =
+            "Certificate Authority (CA) file that contains trusted certificates for verifying the "
+                + "certificate presented by mongod")
+    public Optional<Path> caFile = Optional.empty();
+
+    public ReplicaSetOidcTlsConfigCliOptionRegistry() {
+      addPathLeafValue(TlsConfig.Fields.TLS_CERTIFICATE_KEY_FILE, () -> this.tlsCertificateKeyFile);
+      addPathLeafValue(
+          TlsConfig.Fields.TLS_CERTIFICATE_KEY_FILE_PASSWORD_FILE,
+          () -> this.tlsCertificateKeyFilePasswordFile);
+      addPathLeafValue(TlsConfig.Fields.TLS_CA_FILE, () -> this.caFile);
+    }
+  }
+
+  /** The {@link CliOptionRegistry} for the oidc block within syncSource.router. */
+  public static final class RouterOidcConfigCliOptionRegistry extends CliOptionRegistry {
+    @CommandLine.Option(
+        names = "--routerOidcEnvironment",
+        description = "OIDC environment; only \"custom\" is supported")
+    public Optional<String> environment = Optional.empty();
+
+    @CommandLine.Option(
+        names = "--routerOidcTokenEndpoint",
+        description = "URI of the identity provider's token endpoint")
+    public Optional<String> tokenEndpoint = Optional.empty();
+
+    @CommandLine.Option(
+        names = "--routerOidcClientId",
+        description = "Client identifier registered with the identity provider")
+    public Optional<String> clientId = Optional.empty();
+
+    @CommandLine.Option(
+        names = "--routerOidcClientSecretFile",
+        description =
+            "Path to the file that contains the client secret used to authenticate with the "
+                + "identity provider")
+    public Optional<Path> clientSecretFile = Optional.empty();
+
+    @CommandLine.Option(
+        names = "--routerOidcIdpCaFile",
+        description =
+            "Certificate Authority (CA) file that verifies the TLS certificate presented by the "
+                + "identity provider's token endpoint")
+    public Optional<Path> idpCaFile = Optional.empty();
+
+    @CommandLine.Option(
+        names = "--routerOidcScope",
+        description = "OAuth scope to request when acquiring a token")
+    public Optional<String> scope = Optional.empty();
+
+    @CommandLine.Option(
+        names = "--routerOidcAudience",
+        description = "Audience form parameter sent on the token request")
+    public Optional<String> audience = Optional.empty();
+
+    @CommandLine.Option(
+        names = "--routerOidcResource",
+        description =
+            "RFC 8707 resource indicator, sent as the resource form parameter on the token request")
+    public Optional<String> resource = Optional.empty();
+
+    @CommandLine.Mixin
+    public RouterOidcTlsConfigCliOptionRegistry tlsCliOptionRegistry =
+        new RouterOidcTlsConfigCliOptionRegistry();
+
+    public RouterOidcConfigCliOptionRegistry() {
+      addStringLeafValue(OidcConfig.Fields.ENVIRONMENT, () -> this.environment);
+      addStringLeafValue(CustomOidcConfig.Fields.TOKEN_ENDPOINT, () -> this.tokenEndpoint);
+      addStringLeafValue(CustomOidcConfig.Fields.CLIENT_ID, () -> this.clientId);
+      addPathLeafValue(CustomOidcConfig.Fields.CLIENT_SECRET_FILE, () -> this.clientSecretFile);
+      addPathLeafValue(CustomOidcConfig.Fields.IDP_CA_FILE, () -> this.idpCaFile);
+      addStringLeafValue(CustomOidcConfig.Fields.SCOPE, () -> this.scope);
+      addStringLeafValue(CustomOidcConfig.Fields.AUDIENCE, () -> this.audience);
+      addStringLeafValue(CustomOidcConfig.Fields.RESOURCE, () -> this.resource);
+      addChildRegistry(OidcConfig.Fields.TLS, this.tlsCliOptionRegistry);
+    }
+  }
+
+  /** The {@link CliOptionRegistry} for the tls block within syncSource.router.oidc. */
+  public static final class RouterOidcTlsConfigCliOptionRegistry extends CliOptionRegistry {
+    @CommandLine.Option(
+        names = "--routerOidcTlsCertificateKeyFile",
+        description =
+            "Path to the PEM file that contains the TLS client certificate and private key "
+                + "that mongot presents to mongos")
+    public Optional<Path> tlsCertificateKeyFile = Optional.empty();
+
+    @CommandLine.Option(
+        names = "--routerOidcTlsCertificateKeyFilePasswordFile",
+        description =
+            "Path to the file that contains the password to decrypt the certificate key file "
+                + "specified in routerOidcTlsCertificateKeyFile")
+    public Optional<Path> tlsCertificateKeyFilePasswordFile = Optional.empty();
+
+    @CommandLine.Option(
+        names = "--routerOidcTlsCaFile",
+        description =
+            "Certificate Authority (CA) file that contains trusted certificates for verifying the "
+                + "certificate presented by mongos")
+    public Optional<Path> caFile = Optional.empty();
+
+    public RouterOidcTlsConfigCliOptionRegistry() {
+      addPathLeafValue(TlsConfig.Fields.TLS_CERTIFICATE_KEY_FILE, () -> this.tlsCertificateKeyFile);
+      addPathLeafValue(
+          TlsConfig.Fields.TLS_CERTIFICATE_KEY_FILE_PASSWORD_FILE,
+          () -> this.tlsCertificateKeyFilePasswordFile);
+      addPathLeafValue(TlsConfig.Fields.TLS_CA_FILE, () -> this.caFile);
+    }
   }
 
   private static TlsConfig tlsFromBson(DocumentParser parser) throws BsonParseException {

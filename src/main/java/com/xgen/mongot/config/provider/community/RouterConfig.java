@@ -40,12 +40,17 @@ public final class RouterConfig extends MongoConnectionConfig {
     public X509Config.RouterX509ConfigCliOptionRegistry x509ConfigCliOptionRegistry =
         new X509Config.RouterX509ConfigCliOptionRegistry();
 
+    @CommandLine.Mixin
+    public OidcConfig.RouterOidcConfigCliOptionRegistry oidcConfigCliOptionRegistry =
+        new OidcConfig.RouterOidcConfigCliOptionRegistry();
+
     public RouterConfigCliOptionRegistry() {
       // The isSrvConfig flag only selects the defaults ScramConfig.fromBson applies when parsing,
       // so it has no effect on the "scramAuth" field name and cannot change the config path.
       addChildRegistry(
           MongoConnectionConfig.Fields.scramField(true), this.scramConfigCliOptionRegistry);
       addChildRegistry(MongoConnectionConfig.Fields.X509, this.x509ConfigCliOptionRegistry);
+      addChildRegistry(MongoConnectionConfig.Fields.OIDC, this.oidcConfigCliOptionRegistry);
       addStringListLeafValue(MongoConnectionConfig.Fields.HOST_AND_PORT, () -> this.hostPorts);
       addStringLeafValue(MongoConnectionConfig.Fields.SRV_HOST, () -> this.srvHost);
     }

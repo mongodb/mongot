@@ -42,12 +42,17 @@ public final class ReplicaSetConfig extends MongoConnectionConfig {
     public X509Config.ReplicaSetX509ConfigCliOptionRegistry x509ConfigCliOptionRegistry =
         new X509Config.ReplicaSetX509ConfigCliOptionRegistry();
 
+    @CommandLine.Mixin
+    public OidcConfig.ReplicaSetOidcConfigCliOptionRegistry oidcConfigCliOptionRegistry =
+        new OidcConfig.ReplicaSetOidcConfigCliOptionRegistry();
+
     public ReplicaSetConfigCliOptionRegistry() {
       // The isSrvConfig flag only selects the defaults ScramConfig.fromBson applies when parsing,
       // so it has no effect on the "scramAuth" field name and cannot change the config path.
       addChildRegistry(
           MongoConnectionConfig.Fields.scramField(true), this.scramConfigCliOptionRegistry);
       addChildRegistry(MongoConnectionConfig.Fields.X509, this.x509ConfigCliOptionRegistry);
+      addChildRegistry(MongoConnectionConfig.Fields.OIDC, this.oidcConfigCliOptionRegistry);
       addStringListLeafValue(MongoConnectionConfig.Fields.HOST_AND_PORT, () -> this.hostPorts);
       addStringLeafValue(MongoConnectionConfig.Fields.SRV_HOST, () -> this.srvHost);
     }
