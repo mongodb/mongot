@@ -47,6 +47,7 @@ import com.xgen.mongot.replication.mongodb.common.AutoEmbeddingMaterializedViewC
 import com.xgen.mongot.replication.mongodb.common.DecodingWorkScheduler;
 import com.xgen.mongot.replication.mongodb.common.IndexingWorkScheduler;
 import com.xgen.mongot.replication.mongodb.common.IndexingWorkSchedulerFactory;
+import com.xgen.mongot.replication.mongodb.initialsync.InitialSyncPauseState;
 import com.xgen.mongot.replication.mongodb.initialsync.config.InitialSyncConfig;
 import com.xgen.mongot.util.Check;
 import com.xgen.mongot.util.FutureUtils;
@@ -491,7 +492,8 @@ public class MaterializedViewManager implements ReplicationManager {
       IndexCatalog indexCatalog,
       MaterializedViewCollectionMetadataCatalog matViewMetadataCatalog,
       AutoEmbeddingMongoClient autoEmbeddingMongoClient,
-      DynamicFeatureFlagRegistry dynamicFeatureFlagRegistry) {
+      DynamicFeatureFlagRegistry dynamicFeatureFlagRegistry,
+      InitialSyncPauseState initialSyncPauseState) {
     if (embeddingServiceManagerSupplier.isEmpty()) {
       throw new IllegalArgumentException("EmbeddingServiceManagerSupplier must be provided");
     }
@@ -569,7 +571,8 @@ public class MaterializedViewManager implements ReplicationManager {
             decodingWorkScheduler,
             matViewMetadataCatalog,
             materializedViewConfig,
-            leaseManager);
+            leaseManager,
+            initialSyncPauseState);
 
     var heartbeatExecutor =
         Executors.singleThreadScheduledExecutor("mat-view-leader-heartbeat", meterRegistry);

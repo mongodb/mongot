@@ -25,6 +25,7 @@ import com.xgen.mongot.replication.mongodb.common.DecodingWorkScheduler;
 import com.xgen.mongot.replication.mongodb.common.DocumentIndexer;
 import com.xgen.mongot.replication.mongodb.common.IndexingWorkSchedulerFactory;
 import com.xgen.mongot.replication.mongodb.common.PeriodicIndexCommitter;
+import com.xgen.mongot.replication.mongodb.initialsync.InitialSyncPauseState;
 import com.xgen.mongot.replication.mongodb.initialsync.InitialSyncQueue;
 import com.xgen.mongot.replication.mongodb.initialsync.config.InitialSyncConfig;
 import com.xgen.mongot.replication.mongodb.steadystate.SteadyStateManager;
@@ -62,6 +63,7 @@ class MaterializedViewGeneratorFactory {
   private final IndexingWorkSchedulerFactory indexingWorkSchedulerFactory;
   private final DecodingWorkScheduler decodingWorkScheduler;
   private final InitialSyncConfig initialSyncConfig;
+  private final InitialSyncPauseState initialSyncPauseState;
   private final MaterializedViewCollectionMetadataCatalog matViewMetadataCatalog;
   private final LeaseManager leaseManager;
 
@@ -96,7 +98,8 @@ class MaterializedViewGeneratorFactory {
       DecodingWorkScheduler decodingWorkScheduler,
       MaterializedViewCollectionMetadataCatalog matViewMetadataCatalog,
       AutoEmbeddingMaterializedViewConfig materializedViewConfig,
-      LeaseManager leaseManager) {
+      LeaseManager leaseManager,
+      InitialSyncPauseState initialSyncPauseState) {
     this.resolvedPath = resolvedPath;
     this.lifecycleExecutor = lifecycleExecutor;
     this.cursorManager = cursorManager;
@@ -109,6 +112,7 @@ class MaterializedViewGeneratorFactory {
     this.matViewMetadataCatalog = matViewMetadataCatalog;
     this.materializedViewConfig = materializedViewConfig;
     this.leaseManager = leaseManager;
+    this.initialSyncPauseState = initialSyncPauseState;
     this.resyncBackoff =
         materializedViewConfig.resyncBackoff.orElse(ReplicationIndexManager.DEFAULT_RESYNC_BACKOFF);
     this.transientBackoff =
@@ -227,7 +231,8 @@ class MaterializedViewGeneratorFactory {
                 this.resolvedPath,
                 ToggleGate.opened(),
                 this.featureFlags,
-                Optional.of(this.matViewMetadataCatalog)));
+                Optional.of(this.matViewMetadataCatalog),
+                this.initialSyncPauseState));
     this.initialized = true;
   }
 

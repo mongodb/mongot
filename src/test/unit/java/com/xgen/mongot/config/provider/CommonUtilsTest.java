@@ -276,7 +276,8 @@ public class CommonUtilsTest {
             mocks.indexCatalog,
             mocks.mvMetadataCatalog,
             mocks.autoEmbeddingMongoClient,
-            DynamicFeatureFlagRegistry.empty());
+            DynamicFeatureFlagRegistry.empty(),
+            new InitialSyncPauseState());
 
     var configWithMissingUri =
         SyncSourceConfig.builder()
@@ -311,7 +312,8 @@ public class CommonUtilsTest {
             mocks.indexCatalog,
             mocks.mvMetadataCatalog,
             mocks.autoEmbeddingMongoClient,
-            DynamicFeatureFlagRegistry.empty());
+            DynamicFeatureFlagRegistry.empty(),
+            new InitialSyncPauseState());
 
     var configWithValidUri =
         SyncSourceConfig.builder()
@@ -353,7 +355,8 @@ public class CommonUtilsTest {
                 .setInitialSyncGate(ToggleGate.opened())
                 .setAutoEmbeddingReplicationGate(ToggleGate.closed())
                 .build(),
-            DynamicFeatureFlagRegistry.empty());
+            DynamicFeatureFlagRegistry.empty(),
+            new InitialSyncPauseState());
 
     var manager = factory.create(Optional.of(mocks.syncSourceConfig));
 
@@ -379,7 +382,8 @@ public class CommonUtilsTest {
             mocks.indexCatalog,
             mocks.mvMetadataCatalog,
             mocks.autoEmbeddingMongoClient,
-            DynamicFeatureFlagRegistry.empty());
+            DynamicFeatureFlagRegistry.empty(),
+            new InitialSyncPauseState());
     var noOpManager = factory.create(Optional.of(mocks.syncSourceConfig));
     Assert.assertTrue(noOpManager.isEmpty());
   }
@@ -401,7 +405,8 @@ public class CommonUtilsTest {
             mocks.indexCatalog,
             mocks.mvMetadataCatalog,
             mocks.autoEmbeddingMongoClient,
-            DynamicFeatureFlagRegistry.empty());
+            DynamicFeatureFlagRegistry.empty(),
+            new InitialSyncPauseState());
 
     // With empty embeddingServiceManagerSupplier should throw IllegalArgumentException.
     IllegalArgumentException exception =
@@ -565,7 +570,8 @@ public class CommonUtilsTest {
             mocks.indexCatalog,
             mocks.mvMetadataCatalog,
             mocks.autoEmbeddingMongoClient,
-            DynamicFeatureFlagRegistry.empty());
+            DynamicFeatureFlagRegistry.empty(),
+            new InitialSyncPauseState());
     var noOpManager = factory.create(Optional.empty());
     Assert.assertTrue(noOpManager.isPresent());
   }

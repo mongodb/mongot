@@ -1057,7 +1057,8 @@ public class OnPremMongotBootstrapper {
             indexCatalog,
             mvMetadataCatalog,
             autoEmbeddingMongoClient,
-            dynamicFeatureFlagRegistry);
+            dynamicFeatureFlagRegistry,
+            new InitialSyncPauseState());
 
     var lifecycleManager =
         CommonUtils.getLifecycleManager(

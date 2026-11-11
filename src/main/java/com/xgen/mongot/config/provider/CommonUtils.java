@@ -211,7 +211,8 @@ public class CommonUtils {
           IndexCatalog indexCatalog,
           MaterializedViewCollectionMetadataCatalog mvMetadataCatalog,
           AutoEmbeddingMongoClient autoEmbeddingMongoClient,
-          DynamicFeatureFlagRegistry dynamicFeatureFlagRegistry) {
+          DynamicFeatureFlagRegistry dynamicFeatureFlagRegistry,
+          InitialSyncPauseState initialSyncPauseState) {
     return getAutoEmbeddingMaterializedViewManagerFactory(
         dataPath,
         autoEmbeddingMaterializedViewConfig,
@@ -226,7 +227,8 @@ public class CommonUtils {
         mvMetadataCatalog,
         autoEmbeddingMongoClient,
         ToggleGate.opened(),
-        dynamicFeatureFlagRegistry);
+        dynamicFeatureFlagRegistry,
+        initialSyncPauseState);
   }
 
   public static AutoEmbeddingMaterializedViewManagerFactory
@@ -244,7 +246,8 @@ public class CommonUtils {
           MaterializedViewCollectionMetadataCatalog mvMetadataCatalog,
           AutoEmbeddingMongoClient autoEmbeddingMongoClient,
           ReplicationStateMonitor replicationStateMonitor,
-          DynamicFeatureFlagRegistry dynamicFeatureFlagRegistry) {
+          DynamicFeatureFlagRegistry dynamicFeatureFlagRegistry,
+          InitialSyncPauseState initialSyncPauseState) {
     return getAutoEmbeddingMaterializedViewManagerFactory(
         dataPath,
         autoEmbeddingMaterializedViewConfig,
@@ -259,7 +262,8 @@ public class CommonUtils {
         mvMetadataCatalog,
         autoEmbeddingMongoClient,
         replicationStateMonitor.getAutoEmbeddingReplicationGate(),
-        dynamicFeatureFlagRegistry);
+        dynamicFeatureFlagRegistry,
+        initialSyncPauseState);
   }
 
   private static AutoEmbeddingMaterializedViewManagerFactory
@@ -277,7 +281,8 @@ public class CommonUtils {
           MaterializedViewCollectionMetadataCatalog mvMetadataCatalog,
           AutoEmbeddingMongoClient autoEmbeddingMongoClient,
           Gate autoEmbeddingReplicationGate,
-          DynamicFeatureFlagRegistry dynamicFeatureFlagRegistry) {
+          DynamicFeatureFlagRegistry dynamicFeatureFlagRegistry,
+          InitialSyncPauseState initialSyncPauseState) {
     return (Optional<SyncSourceConfig> syncSourceConfig) -> {
       // Create a no-op replication manager factory if replication mode is disabled.
       if (replicationMode.equals(DefaultConfigManager.ReplicationMode.DISABLE)) {
@@ -302,7 +307,8 @@ public class CommonUtils {
               indexCatalog,
               mvMetadataCatalog,
               autoEmbeddingMongoClient,
-              dynamicFeatureFlagRegistry);
+              dynamicFeatureFlagRegistry,
+              initialSyncPauseState);
       syncSourceConfig.ifPresent(
           syncSource -> {
             if (matViewManager.updateSyncSource(syncSource)
