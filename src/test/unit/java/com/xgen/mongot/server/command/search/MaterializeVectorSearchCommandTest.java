@@ -65,6 +65,7 @@ import org.bson.BsonInt64;
 import org.bson.BsonString;
 import org.bson.BsonValue;
 import org.bson.types.ObjectId;
+import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
 import org.mockito.ArgumentCaptor;
@@ -93,6 +94,11 @@ public class MaterializeVectorSearchCommandTest {
 
   /** Metadata with the command's rollout flag set; the only dynamic flag these tests care about. */
   private static SearchCommandsRegister.BootstrapperMetadata metadata(boolean materializeEnabled) {
+    return metadata(materializeEnabled, /* queryTimeoutEnabled= */ false);
+  }
+
+  private static SearchCommandsRegister.BootstrapperMetadata metadata(
+      boolean materializeEnabled, boolean queryTimeoutEnabled) {
     return new SearchCommandsRegister.BootstrapperMetadata(
         "testVersion",
         "localhost",
@@ -109,6 +115,15 @@ public class MaterializeVectorSearchCommandTest {
                         List.of(),
                         List.of(),
                         0,
+                        DynamicFeatureFlagConfig.Scope.MONGOT_CLUSTER),
+                    new DynamicFeatureFlagConfig(
+                        DynamicFeatureFlags.VECTOR_SEARCH_QUERY_TIMEOUT.getName(),
+                        queryTimeoutEnabled
+                            ? DynamicFeatureFlagConfig.Phase.ENABLED
+                            : DynamicFeatureFlagConfig.Phase.DISABLED,
+                        List.of(),
+                        List.of(),
+                        0,
                         DynamicFeatureFlagConfig.Scope.MONGOT_CLUSTER))),
             Optional.empty(),
             Optional.empty(),
@@ -118,6 +133,7 @@ public class MaterializeVectorSearchCommandTest {
   private IndexCatalog indexCatalog;
   private EmbeddingServiceManager embeddingService;
   private MaterializeVectorSearchCommand.Factory factory;
+  private final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
 
   @Before
   public void setUp() {
@@ -143,6 +159,13 @@ public class MaterializeVectorSearchCommandTest {
             Suppliers.ofInstance(this.embeddingService),
             BOOTSTRAPPER_METADATA,
             metricsFactory());
+  }
+
+  @After
+  public void tearDown() {
+    // The model catalog is JVM-global; without a reset, registrations leak into other test
+    // classes and make allowed-model assertions order-dependent.
+    EmbeddingModelCatalog.clear();
   }
 
   @Test
@@ -454,6 +477,9 @@ public class MaterializeVectorSearchCommandTest {
     BsonDocument response = run(textQuery(), Optional.empty(), Optional.empty());
 
     assertThat(response.getString("model").getValue()).isEqualTo(MODEL);
+    // The operator-facing ambiguity signal: two live generations matched the one collection name.
+    assertThat(ambiguousCollectionNameCount()).isEqualTo(1.0);
+    assertThat(outcomeCount("success")).isEqualTo(1.0);
   }
 
   @Test
@@ -594,6 +620,7 @@ public class MaterializeVectorSearchCommandTest {
     assertThat(response.getInt32("code").getValue()).isEqualTo(Errors.COMMAND_NOT_FOUND.code);
     assertThat(response.getString("errmsg").getValue())
         .isEqualTo("no command registered for materializeVectorSearch");
+    assertThat(outcomeCount("disabled")).isEqualTo(1.0);
   }
 
   @Test
@@ -606,6 +633,86 @@ public class MaterializeVectorSearchCommandTest {
 
     verifyEmbedCalls(1);
     assertThat(response.getInt32("ok").getValue()).isEqualTo(1);
+  }
+
+  @Test
+  public void expiredDeadline_whileQueryTimeoutFlagIsOn_isMaxTimeExpiredWithoutEmbedding()
+      throws Exception {
+    catalogHolds(autoEmbedGeneration(COLLECTION_UUID, MODEL, /* queryable= */ true));
+    MaterializeVectorSearchCommand.Factory withQueryTimeout =
+        new MaterializeVectorSearchCommand.Factory(
+            this.indexCatalog,
+            Suppliers.ofInstance(this.embeddingService),
+            metadata(/* materializeEnabled= */ true, /* queryTimeoutEnabled= */ true),
+            metricsFactory());
+
+    BsonDocument response =
+        withQueryTimeout
+            .create(
+                MaterializeVectorSearchCommandDefinition.create(
+                    textQuery(), DATABASE_NAME, COLLECTION_NAME, Optional.empty(), Optional.of(1L)))
+            .run();
+
+    // The router would discard a vector its own deadline has passed, so the embedding is skipped
+    // rather than paid for.
+    verifyEmbedCalls(0);
+    assertThat(response.getInt32("code").getValue()).isEqualTo(Errors.MAX_TIME_MS_EXPIRED.code);
+    assertThat(response.getString("errmsg").getValue())
+        .isEqualTo("operation exceeded time limit before embedding");
+    assertThat(outcomeCount("deadlineExpired")).isEqualTo(1.0);
+  }
+
+  @Test
+  public void unexpiredDeadline_whileQueryTimeoutFlagIsOn_stillEmbeds() throws Exception {
+    catalogHolds(autoEmbedGeneration(COLLECTION_UUID, MODEL, /* queryable= */ true));
+    MaterializeVectorSearchCommand.Factory withQueryTimeout =
+        new MaterializeVectorSearchCommand.Factory(
+            this.indexCatalog,
+            Suppliers.ofInstance(this.embeddingService),
+            metadata(/* materializeEnabled= */ true, /* queryTimeoutEnabled= */ true),
+            metricsFactory());
+
+    BsonDocument response =
+        withQueryTimeout
+            .create(
+                MaterializeVectorSearchCommandDefinition.create(
+                    textQuery(),
+                    DATABASE_NAME,
+                    COLLECTION_NAME,
+                    Optional.empty(),
+                    Optional.of(System.currentTimeMillis() + 60_000L)))
+            .run();
+
+    verifyEmbedCalls(1);
+    assertThat(response.getInt32("ok").getValue()).isEqualTo(1);
+    assertThat(outcomeCount("success")).isEqualTo(1.0);
+  }
+
+  @Test
+  public void factory_malformedQueryDocument_isUserErrorWithoutEmbedding() throws Exception {
+    catalogHolds(autoEmbedGeneration(COLLECTION_UUID, MODEL, /* queryable= */ true));
+    BsonDocument wireCommand =
+        new BsonDocument()
+            .append(MaterializeVectorSearchCommandDefinition.NAME, new BsonString(COLLECTION_NAME))
+            .append("$db", new BsonString(DATABASE_NAME))
+            .append("index", new BsonString(INDEX_NAME))
+            .append("path", new BsonString(PATH.toString()))
+            .append("query", new BsonDocument("text", new BsonString(QUERY_TEXT)))
+            // numCandidates must be an int; a string cannot be deserialized.
+            .append("numCandidates", new BsonString("not an int"))
+            .append("limit", new BsonInt32(LIMIT));
+
+    BsonDocument response = this.factory.create(wireCommand).run();
+
+    // The parse failure is captured at deserialization and surfaces as a user error, exactly the
+    // shape the router sees when it forwards a malformed user stage.
+    verifyEmbedCalls(0);
+    assertThat(response.getInt32("ok").getValue()).isEqualTo(0);
+    // The message names the malformed field, proving the error came from numCandidates and not
+    // some other parse failure.
+    assertThat(response.getString("errmsg").getValue()).contains("numCandidates");
+    assertThat(response.containsKey("errorLabels")).isFalse();
+    assertThat(outcomeCount("invalidQuery")).isEqualTo(1.0);
   }
 
   @Test
@@ -680,6 +787,22 @@ public class MaterializeVectorSearchCommandTest {
             any(EmbeddingModelConfig.class),
             any(EmbeddingServiceConfig.ServiceTier.class),
             any(EmbeddingRequestContext.class));
+  }
+
+  /** The count of {@code materializeVectorSearchCommands} meters that ended in the given result. */
+  private double outcomeCount(String result) {
+    return this.meterRegistry
+        .get("mockNamespace.materializeVectorSearchCommands")
+        .tag("result", result)
+        .counter()
+        .count();
+  }
+
+  private double ambiguousCollectionNameCount() {
+    return this.meterRegistry
+        .get("mockNamespace.materializeVectorSearchAmbiguousCollectionName")
+        .counter()
+        .count();
   }
 
   private static VectorSearchQuery textQuery() {
@@ -814,8 +937,8 @@ public class MaterializeVectorSearchCommandTest {
     return new ObjectId(epochSeconds, 0);
   }
 
-  private static MetricsFactory metricsFactory() {
-    return new MetricsFactory("mockNamespace", new SimpleMeterRegistry());
+  private MetricsFactory metricsFactory() {
+    return new MetricsFactory("mockNamespace", this.meterRegistry);
   }
 
   private static void registerModel(String model) {
