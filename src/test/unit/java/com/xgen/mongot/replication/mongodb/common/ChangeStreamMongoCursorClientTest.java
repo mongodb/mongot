@@ -14,6 +14,7 @@ import com.mongodb.MongoCommandException;
 import com.mongodb.ServerAddress;
 import com.mongodb.client.ClientSession;
 import com.mongodb.internal.operation.AggregateResponseBatchCursor;
+import com.xgen.mongot.index.version.Generation;
 import com.xgen.mongot.index.version.GenerationId;
 import com.xgen.mongot.replication.mongodb.common.ChangeStreamAggregateOperationBuilder.AggregateOperationTemplate;
 import com.xgen.mongot.replication.mongodb.common.SteadyStateException.Type;
@@ -23,12 +24,16 @@ import com.xgen.mongot.util.mongodb.Errors;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.util.List;
 import java.util.Optional;
+import java.util.concurrent.CyclicBarrier;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.bson.BsonDocument;
 import org.bson.BsonInt32;
 import org.bson.BsonString;
 import org.bson.BsonTimestamp;
 import org.bson.RawBsonDocument;
+import org.bson.types.ObjectId;
 import org.junit.Assert;
 import org.junit.Before;
 import org.junit.Test;
@@ -119,6 +124,153 @@ public class ChangeStreamMongoCursorClientTest {
     ChangeStreamBatch batch = cursorClient.getNext();
 
     Assert.assertEquals(Optional.of(clusterTime), batch.getCommandOperationTime());
+  }
+
+  @Test
+  public void close_openCursor_closesResourcesOnceAndClearsSourceGauge() throws Exception {
+    var registry = new SimpleMeterRegistry();
+    var generation = new GenerationId(new ObjectId(), Generation.CURRENT);
+    var source = new ServerAddress("localhost");
+    var fixture = fixture(registry, generation, source);
+    fixture.client().getNext();
+
+    fixture.client().close();
+    fixture.client().close();
+
+    verify(fixture.cursor()).close();
+    verify(fixture.refreshingSession()).close();
+    assertThat(sourceCount(registry, generation, source)).isEqualTo(0.0);
+  }
+
+  @Test
+  public void syncSource_sameGenerationAndServer_countsReadersUntilLastClose() throws Exception {
+    var registry = new SimpleMeterRegistry();
+    var generation = new GenerationId(new ObjectId(), Generation.CURRENT);
+    var source = new ServerAddress("localhost");
+    var first = fixture(registry, generation, source);
+    var second = fixture(registry, generation, source);
+    var reopened = fixture(registry, generation, source);
+    try (var firstClient = first.client();
+        var secondClient = second.client();
+        var reopenedClient = reopened.client()) {
+      firstClient.getNext();
+      secondClient.getNext();
+      var originalGauge = registry.get("indexing.changeStreamMongoCursorClient.syncSource").gauge();
+      assertThat(originalGauge.value()).isEqualTo(2.0);
+
+      secondClient.close();
+      assertThat(originalGauge.value()).isEqualTo(1.0);
+      firstClient.close();
+      assertThat(originalGauge.value()).isEqualTo(0.0);
+      reopenedClient.getNext();
+
+      var reopenedGauge = registry.get("indexing.changeStreamMongoCursorClient.syncSource").gauge();
+      assertThat(reopenedGauge.value()).isEqualTo(1.0);
+    }
+    assertThat(sourceCount(registry, generation, source)).isEqualTo(0.0);
+  }
+
+  @Test
+  public void syncSource_differentServers_keepsCountsSeparate() throws Exception {
+    var registry = new SimpleMeterRegistry();
+    var generation = new GenerationId(new ObjectId(), Generation.CURRENT);
+    var firstSource = new ServerAddress("localhost", 27017);
+    var secondSource = new ServerAddress("localhost", 27018);
+    try (var first = fixture(registry, generation, firstSource).client();
+        var second = fixture(registry, generation, secondSource).client()) {
+      first.getNext();
+      second.getNext();
+
+      first.close();
+
+      assertThat(sourceCount(registry, generation, firstSource)).isEqualTo(0.0);
+      assertThat(sourceCount(registry, generation, secondSource)).isEqualTo(1.0);
+    }
+  }
+
+  @Test
+  public void syncSource_differentGenerations_keepsCountsSeparate() throws Exception {
+    var registry = new SimpleMeterRegistry();
+    var firstGeneration = new GenerationId(new ObjectId(), Generation.CURRENT);
+    var secondGeneration = new GenerationId(new ObjectId(), Generation.CURRENT);
+    var source = new ServerAddress("localhost");
+    try (var first = fixture(registry, firstGeneration, source).client();
+        var second = fixture(registry, secondGeneration, source).client()) {
+      first.getNext();
+      second.getNext();
+
+      first.close();
+
+      assertThat(sourceCount(registry, firstGeneration, source)).isEqualTo(0.0);
+      assertThat(sourceCount(registry, secondGeneration, source)).isEqualTo(1.0);
+    }
+  }
+
+  @Test
+  public void syncSource_afterLastClose_registersGaugeInReplacementRegistry() throws Exception {
+    var firstRegistry = new SimpleMeterRegistry();
+    var secondRegistry = new SimpleMeterRegistry();
+    var generation = new GenerationId(new ObjectId(), Generation.CURRENT);
+    var source = new ServerAddress("localhost");
+    try (var first = fixture(firstRegistry, generation, source).client()) {
+      first.getNext();
+      assertThat(sourceCount(firstRegistry, generation, source)).isEqualTo(1.0);
+    }
+
+    try (var second = fixture(secondRegistry, generation, source).client()) {
+      second.getNext();
+
+      assertThat(sourceCount(firstRegistry, generation, source)).isEqualTo(0.0);
+      assertThat(sourceCount(secondRegistry, generation, source)).isEqualTo(1.0);
+    }
+    assertThat(sourceCount(secondRegistry, generation, source)).isEqualTo(0.0);
+  }
+
+  @Test
+  public void syncSource_concurrentOpensAndCloses_preservesSharedCount() throws Exception {
+    var registry = new SimpleMeterRegistry();
+    var generation = new GenerationId(new ObjectId(), Generation.CURRENT);
+    var source = new ServerAddress("localhost");
+    var first = fixture(registry, generation, source);
+    var second = fixture(registry, generation, source);
+    var opening = new CyclicBarrier(2);
+    when(first.mongoClient().<RawBsonDocument>openCursor(any(), any(), any()))
+        .thenAnswer(
+            invocation -> {
+              opening.await(5, TimeUnit.SECONDS);
+              return first.cursor();
+            });
+    when(second.mongoClient().<RawBsonDocument>openCursor(any(), any(), any()))
+        .thenAnswer(
+            invocation -> {
+              opening.await(5, TimeUnit.SECONDS);
+              return second.cursor();
+            });
+    try (var firstClient = first.client();
+        var secondClient = second.client();
+        var executor = Executors.newFixedThreadPool(2)) {
+      var firstRead = executor.submit(firstClient::getNext);
+      var secondRead = executor.submit(secondClient::getNext);
+      firstRead.get(5, TimeUnit.SECONDS);
+      secondRead.get(5, TimeUnit.SECONDS);
+      assertThat(sourceCount(registry, generation, source)).isEqualTo(2.0);
+
+      var firstClose = executor.submit(firstClient::close);
+      var secondClose = executor.submit(secondClient::close);
+      firstClose.get(5, TimeUnit.SECONDS);
+      secondClose.get(5, TimeUnit.SECONDS);
+
+      assertThat(sourceCount(registry, generation, source)).isEqualTo(0.0);
+    }
+  }
+
+  private static double sourceCount(
+      SimpleMeterRegistry registry, GenerationId generationId, ServerAddress source) {
+    return registry
+        .get("indexing.changeStreamMongoCursorClient.syncSource")
+        .tags("generationId", generationId.toString(), "server", source.toString())
+        .gauge()
+        .value();
   }
 
   private ChangeStreamMongoCursorClient<SteadyStateException> createBatchCursorMongoClient(
@@ -349,4 +501,37 @@ public class ChangeStreamMongoCursorClientTest {
             .append("errmsg", new BsonString("shed")),
         new ServerAddress());
   }
+
+  private CursorFixture fixture(
+      SimpleMeterRegistry registry, GenerationId generation, ServerAddress source) {
+    BatchMongoClient mongoClient = mock(BatchMongoClient.class);
+    SessionRefresher sessionRefresher = mock(SessionRefresher.class);
+    RefreshingClientSession<ClientSession> refreshingSession = mock(RefreshingClientSession.class);
+    AggregateResponseBatchCursor<RawBsonDocument> cursor = mock(AggregateResponseBatchCursor.class);
+    ClientSession session = mock(ClientSession.class);
+    when(mongoClient.openSession(any())).thenReturn(session);
+    when(sessionRefresher.<ClientSession>register(any())).thenReturn(refreshingSession);
+    when(refreshingSession.getSession()).thenReturn(session);
+    when(mongoClient.getSettings()).thenReturn(MongoClientSettings.builder().build());
+    when(mongoClient.<RawBsonDocument>openCursor(any(), any(), any())).thenReturn(cursor);
+    when(cursor.getPostBatchResumeToken()).thenReturn(new BsonDocument());
+    when(cursor.getServerAddress()).thenReturn(source);
+
+    var client =
+        new ChangeStreamMongoCursorClient<>(
+            generation,
+            mongoClient,
+            sessionRefresher,
+            mock(AggregateOperationTemplate.class),
+            registry,
+            SteadyStateException::wrapIfThrows,
+            Optional.empty());
+    return new CursorFixture(client, mongoClient, refreshingSession, cursor);
+  }
+
+  private record CursorFixture(
+      ChangeStreamMongoCursorClient<SteadyStateException> client,
+      BatchMongoClient mongoClient,
+      RefreshingClientSession<ClientSession> refreshingSession,
+      AggregateResponseBatchCursor<RawBsonDocument> cursor) {}
 }

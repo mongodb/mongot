@@ -19,9 +19,11 @@ import io.micrometer.core.instrument.MeterRegistry;
 import io.micrometer.core.instrument.Tags;
 import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.Callable;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import org.bson.BsonDocument;
 import org.bson.BsonTimestamp;
 import org.bson.BsonValue;
@@ -40,7 +42,12 @@ import org.jetbrains.annotations.Nullable;
 public class ChangeStreamMongoCursorClient<E extends Exception>
     implements ChangeStreamMongoClient<E> {
 
+  // Active readers for a generation share one FTDC registry and one count per server.
+  // Guard map access and counter updates with the map's monitor.
+  private static final Map<SyncSourceKey, AtomicLong> SYNC_SOURCE_COUNTS = new HashMap<>();
+
   private final DefaultKeyValueLogger logger;
+  private final GenerationId generationId;
   private final BatchMongoClient mongoClient;
   private final SessionRefresher sessionRefresher;
   private final AggregateOperationTemplate aggregateTemplate;
@@ -55,7 +62,7 @@ public class ChangeStreamMongoCursorClient<E extends Exception>
   private State state;
   private @LazyInit RefreshingClientSession<ClientSession> refreshingSession;
   private @LazyInit AggregateResponseBatchCursor<RawBsonDocument> batchCursor;
-  private Optional<ServerAddress> serverAddress = Optional.empty();
+  private Optional<SyncSourceGauge> syncSourceGauge = Optional.empty();
 
   /**
    * Creates a new {@link ChangeStreamMongoCursorClient} instance.
@@ -122,6 +129,7 @@ public class ChangeStreamMongoCursorClient<E extends Exception>
     defaultKeyValues.put("generationId", generationId);
     this.logger =
         DefaultKeyValueLogger.getLogger(ChangeStreamMongoCursorClient.class, defaultKeyValues);
+    this.generationId = generationId;
     this.mongoClient = mongoClient;
     this.sessionRefresher = sessionRefresher;
     this.aggregateTemplate = aggregateTemplate;
@@ -193,14 +201,11 @@ public class ChangeStreamMongoCursorClient<E extends Exception>
               return cursor;
             });
 
-    this.serverAddress = getServerAddress();
-    this.serverAddress.ifPresent(
-        server -> {
-          this.logger.atInfo().addKeyValue("server", server).log("New sync source for index");
-          this.ftdcMetricsFactory
-              .numGauge("syncSource", Tags.of("server", server.toString()))
-              .incrementAndGet();
-        });
+    Optional<ServerAddress> source = getServerAddress();
+    this.syncSourceGauge = source.map(this::acquireSyncSourceGauge);
+    source.ifPresent(
+        server ->
+            this.logger.atInfo().addKeyValue("server", server).log("New sync source for index"));
   }
 
   private ChangeStreamBatch getMore() throws E {
@@ -281,12 +286,7 @@ public class ChangeStreamMongoCursorClient<E extends Exception>
     if (!this.closed.getAndSet(true)) {
       this.logger.info("Closing change stream cursor for index");
       if (this.batchCursor != null) {
-        this.serverAddress.ifPresent(
-            server -> {
-              this.ftdcMetricsFactory
-                  .numGauge("syncSource", Tags.of("server", server.toString()))
-                  .decrementAndGet();
-            });
+        this.syncSourceGauge.ifPresent(this::releaseSyncSourceGauge);
         this.batchCursor.close();
       }
       if (this.refreshingSession != null) {
@@ -295,6 +295,38 @@ public class ChangeStreamMongoCursorClient<E extends Exception>
       this.state = State.CLOSED;
     }
   }
+
+  /**
+   * Adds one reader to the count for this generation and server, returning its handle for close.
+   */
+  private SyncSourceGauge acquireSyncSourceGauge(ServerAddress server) {
+    var key = new SyncSourceKey(this.generationId, server);
+    var tags = Tags.of("server", server.toString());
+    synchronized (SYNC_SOURCE_COUNTS) {
+      var count =
+          SYNC_SOURCE_COUNTS.computeIfAbsent(
+              key, unused -> this.ftdcMetricsFactory.numGauge("syncSource", tags));
+      count.incrementAndGet();
+      return new SyncSourceGauge(key, count);
+    }
+  }
+
+  /**
+   * Subtracts one reader from the count. close() calls this at most once per client. When the last
+   * reader leaves, the cached counter is dropped so the next reader starts from zero. The gauge
+   * itself stays, reporting 0, so the metric does not go away between restarts.
+   */
+  private void releaseSyncSourceGauge(SyncSourceGauge gauge) {
+    synchronized (SYNC_SOURCE_COUNTS) {
+      if (gauge.count().decrementAndGet() == 0) {
+        SYNC_SOURCE_COUNTS.remove(gauge.key());
+      }
+    }
+  }
+
+  private record SyncSourceKey(GenerationId generationId, ServerAddress server) {}
+
+  private record SyncSourceGauge(SyncSourceKey key, AtomicLong count) {}
 
   private static <T extends BsonValue> T throwIfNull(@Nullable T value, String fieldName)
       throws Exception {
