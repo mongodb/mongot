@@ -8,8 +8,7 @@ import org.junit.Test;
 
 public class InitialSyncConfigMapperTest {
 
-  private static CommunityReplicationConfig replicationWithNaturalOrderScan(
-      Optional<Boolean> value) {
+  private static CommunityReplicationConfig replicationWithNaturalOrderScan(boolean value) {
     return new CommunityReplicationConfig(
         Optional.empty(),
         Optional.of(
@@ -20,41 +19,33 @@ public class InitialSyncConfigMapperTest {
   }
 
   @Test
-  public void absentReplicationConfig_defaultsToFalse() {
-    assertFalse(
+  public void absentReplicationConfig_defaultsToTrue() {
+    assertTrue(
         InitialSyncConfigMapper.toInitialSyncConfig(Optional.empty()).enableNaturalOrderScan());
   }
 
   @Test
-  public void absentInitialSyncBlock_defaultsToFalse() {
+  public void absentInitialSyncBlock_defaultsToTrue() {
     var replicationConfig = new CommunityReplicationConfig(Optional.empty(), Optional.empty());
-    assertFalse(
+    assertTrue(
         InitialSyncConfigMapper.toInitialSyncConfig(Optional.of(replicationConfig))
             .enableNaturalOrderScan());
   }
 
   @Test
-  public void absentBufferlessBlock_defaultsToFalse() {
+  public void absentBufferlessBlock_defaultsToTrue() {
     var replicationConfig =
         new CommunityReplicationConfig(
             Optional.empty(),
             Optional.of(new CommunityReplicationConfig.InitialSyncConfig(Optional.empty())));
-    assertFalse(
-        InitialSyncConfigMapper.toInitialSyncConfig(Optional.of(replicationConfig))
-            .enableNaturalOrderScan());
-  }
-
-  @Test
-  public void absentEnableNaturalOrderScanField_defaultsToFalse() {
-    var replicationConfig = replicationWithNaturalOrderScan(Optional.empty());
-    assertFalse(
+    assertTrue(
         InitialSyncConfigMapper.toInitialSyncConfig(Optional.of(replicationConfig))
             .enableNaturalOrderScan());
   }
 
   @Test
   public void enableNaturalOrderScanTrue_isPropagated() {
-    var replicationConfig = replicationWithNaturalOrderScan(Optional.of(true));
+    var replicationConfig = replicationWithNaturalOrderScan(true);
     assertTrue(
         InitialSyncConfigMapper.toInitialSyncConfig(Optional.of(replicationConfig))
             .enableNaturalOrderScan());
@@ -62,7 +53,7 @@ public class InitialSyncConfigMapperTest {
 
   @Test
   public void enableNaturalOrderScanFalse_isPropagated() {
-    var replicationConfig = replicationWithNaturalOrderScan(Optional.of(false));
+    var replicationConfig = replicationWithNaturalOrderScan(false);
     assertFalse(
         InitialSyncConfigMapper.toInitialSyncConfig(Optional.of(replicationConfig))
             .enableNaturalOrderScan());
@@ -72,7 +63,7 @@ public class InitialSyncConfigMapperTest {
   public void fcisResyncImprovement_staysOffForCommunity() {
     var config =
         InitialSyncConfigMapper.toInitialSyncConfig(
-            Optional.of(replicationWithNaturalOrderScan(Optional.of(true))));
+            Optional.of(replicationWithNaturalOrderScan(true)));
     // FCIS is not supported in Community now.
     assertFalse(config.avoidNaturalOrderScanSyncSourceChangeResync());
   }

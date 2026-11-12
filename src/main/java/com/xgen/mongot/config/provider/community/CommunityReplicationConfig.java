@@ -249,17 +249,23 @@ public record CommunityReplicationConfig(
           .build();
     }
 
-    public record BufferlessInitialSyncConfig(Optional<Boolean> enableNaturalOrderScan)
+    public record BufferlessInitialSyncConfig(boolean enableNaturalOrderScan)
         implements DocumentEncodable {
 
+      private static final Boolean DEFAULT_ENABLE_NATURAL_ORDER_SCAN = Boolean.TRUE;
+
       static class Fields {
-        // TODO(CLOUDP-416372) Remove the config once it is fully rolled out.
-        public static final Field.Optional<Boolean> ENABLE_NATURAL_ORDER_SCAN =
+        public static final Field.WithDefault<Boolean> ENABLE_NATURAL_ORDER_SCAN =
             Field.builder("enableNaturalOrderScan")
                 .booleanField()
                 .edition(DeploymentEnvironment.COMMUNITY)
                 .optional()
-                .noDefault();
+                .withDefault(DEFAULT_ENABLE_NATURAL_ORDER_SCAN);
+      }
+
+      /** Defaults applied when the {@code bufferless} block is absent. */
+      public static BufferlessInitialSyncConfig getDefault() {
+        return new BufferlessInitialSyncConfig(DEFAULT_ENABLE_NATURAL_ORDER_SCAN);
       }
 
       public static BufferlessInitialSyncConfig fromBson(DocumentParser parser)

@@ -1252,7 +1252,7 @@ public class CommunityConfigTest {
       assertEquals(Optional.of(List.of("lsid", "txnNumber")), mongodb.excludedChangestreamFields());
 
       var initialSync = advanced.replicationConfig().get().initialSyncConfig().get();
-      assertTrue(initialSync.bufferlessConfig().get().enableNaturalOrderScan().get());
+      assertTrue(initialSync.bufferlessConfig().get().enableNaturalOrderScan());
 
       var matView = advanced.autoEmbeddingConfig().get().materializedViewConfig().get();
       assertEquals(Optional.of(10), matView.numConcurrentChangeStreams());

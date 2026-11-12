@@ -2,6 +2,7 @@ package com.xgen.mongot.config.provider.community;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
+import static org.junit.Assert.assertTrue;
 
 import com.xgen.mongot.config.provider.cli.CliOptionRegistry;
 import com.xgen.mongot.util.DeploymentEnvironment;
@@ -60,8 +61,7 @@ public class CommunityReplicationConfigTest {
   @Test
   public void roundTrip_full_preservesAllFields() throws BsonParseException {
     var bufferless =
-        new CommunityReplicationConfig.InitialSyncConfig.BufferlessInitialSyncConfig(
-            Optional.of(true));
+        new CommunityReplicationConfig.InitialSyncConfig.BufferlessInitialSyncConfig(true);
     CommunityReplicationConfig original =
         new CommunityReplicationConfig(
             Optional.of(
@@ -95,15 +95,15 @@ public class CommunityReplicationConfigTest {
             new BsonDocument(
                 "bufferless", new BsonDocument("enableNaturalOrderScan", new BsonBoolean(true))));
     var bufferless = parse(doc).initialSyncConfig().get().bufferlessConfig().get();
-    assertEquals(Optional.of(true), bufferless.enableNaturalOrderScan());
+    assertTrue(bufferless.enableNaturalOrderScan());
   }
 
   @Test
-  public void parse_enableNaturalOrderScanAbsent_isEmpty() throws BsonParseException {
+  public void parse_enableNaturalOrderScanAbsent_defaultsToTrue() throws BsonParseException {
     BsonDocument doc =
         new BsonDocument("initialSync", new BsonDocument("bufferless", new BsonDocument()));
     var bufferless = parse(doc).initialSyncConfig().get().bufferlessConfig().get();
-    assertEquals(Optional.empty(), bufferless.enableNaturalOrderScan());
+    assertTrue(bufferless.enableNaturalOrderScan());
   }
 
   @Test
@@ -116,7 +116,7 @@ public class CommunityReplicationConfigTest {
                 new BsonDocument("enableNaturalOrderScan", new BsonBoolean(true))
                     .append("notARealField", new BsonInt32(1))));
     var bufferless = parse(doc).initialSyncConfig().get().bufferlessConfig().get();
-    assertEquals(Optional.of(true), bufferless.enableNaturalOrderScan());
+    assertTrue(bufferless.enableNaturalOrderScan());
   }
 
   @Test
