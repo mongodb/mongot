@@ -54,6 +54,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.NoSuchElementException;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicReference;
 import javax.net.ssl.SSLHandshakeException;
 import org.bson.BsonDocument;
 import org.junit.Test;
@@ -1602,6 +1603,50 @@ public class VoyageClientTest {
     assertEquals(0.0, registry.find("test.aimdSuccessfulRequests").counter().count(), 1E-7);
     assertEquals(0.0, registry.find("test.aimdCongestionEvents").counter().count(), 1E-7);
     assertEquals(0, semaphore.getUsedPermits());
+  }
+
+  @Test
+  public void embed_interruptedWhileAcquiringCongestionPermit_doesNotReleaseAnotherPermit()
+      throws Exception {
+    SimpleMeterRegistry registry = new SimpleMeterRegistry();
+    MetricsFactory metricsFactory = new MetricsFactory("test", registry);
+    VoyageClient voyageClient =
+        new VoyageClient(
+            VOYAGE_4,
+            EmbeddingServiceConfig.ServiceTier.COLLECTION_SCAN,
+            VOYAGE_4.collectionScan(),
+            metricsFactory,
+            Optional.empty(),
+            false,
+            true);
+    VoyageClient.injectVoyageClient(voyageClient, mock(HttpClient.class));
+
+    // The initial window is a single permit, held here by another request.
+    DynamicSemaphore semaphore = new DynamicSemaphore(new AimdCongestionControl());
+    voyageClient.setCongestionSemaphore(semaphore);
+    semaphore.acquire();
+
+    AtomicReference<Throwable> thrown = new AtomicReference<>();
+    Thread caller =
+        new Thread(
+            () -> {
+              try {
+                voyageClient.embed(List.of("test"), dummyContext());
+              } catch (Throwable t) {
+                thrown.set(t);
+              }
+            });
+    caller.start();
+    // Wait until the caller is blocked acquiring, then interrupt it.
+    while (caller.getState() != Thread.State.WAITING) {
+      Thread.sleep(10);
+    }
+    caller.interrupt();
+    caller.join(5000);
+
+    assertTrue(thrown.get() instanceof EmbeddingProviderTransientException);
+    // The permit held by the other request must still be accounted for.
+    assertEquals(1, semaphore.getUsedPermits());
   }
 
   @Test

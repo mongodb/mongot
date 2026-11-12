@@ -43,7 +43,11 @@ import java.util.function.Function;
 import java.util.stream.Collectors;
 import net.jodah.failsafe.Failsafe;
 import net.jodah.failsafe.FailsafeExecutor;
+import net.jodah.failsafe.Fallback;
 import net.jodah.failsafe.RetryPolicy;
+import net.jodah.failsafe.Timeout;
+import net.jodah.failsafe.TimeoutExceededException;
+import org.jetbrains.annotations.VisibleForTesting;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -55,6 +59,15 @@ import org.slf4j.LoggerFactory;
 public class EmbeddingProviderManager {
   private static final Logger LOG = LoggerFactory.getLogger(EmbeddingProviderManager.class);
   private static final int DEFAULT_BACKOFF_FACTOR = 2;
+
+  /**
+   * Wall-clock deadline for a single provider call attempt. The JDK {@code HttpClient} request
+   * timeout only bounds the wait for response headers, so this backstops a call that stalls
+   * afterwards. It sits above VoyageClient's 310s request timeout so that the HTTP timeout still
+   * fires first in the normal case.
+   */
+  private static final Duration DEFAULT_ATTEMPT_DEADLINE = Duration.ofMinutes(6);
+
   private static final Tag QUERY_TAG = Tag.of("workload", QUERY.name());
   private static final Tag COLLECTION_SCAN_TAG = Tag.of("workload", COLLECTION_SCAN.name());
   private static final Tag CHANGE_STREAM_TAG = Tag.of("workload", CHANGE_STREAM.name());
@@ -69,9 +82,11 @@ public class EmbeddingProviderManager {
   private final Map<ServiceTier, DistributionSummary> batchSizeDistributions = new HashMap<>();
   private final Map<ServiceTier, Timer> requestTimers = new HashMap<>();
   private final Map<ServiceTier, Counter> retriedAttemptsCounters = new HashMap<>();
+  private final Map<ServiceTier, Counter> attemptDeadlineExceededCounters = new HashMap<>();
   private final Map<ServiceTier, DistributionSummary> attemptsPerRequestDistributions =
       new HashMap<>();
 
+  private final Duration attemptDeadline;
   private EmbeddingModelConfig embeddingModelConfig;
   private final AimdCongestionControl aimdCongestionControl;
   private final DynamicSemaphore congestionControlSemaphore;
@@ -114,6 +129,26 @@ public class EmbeddingProviderManager {
       MetricsFactory metricsFactory,
       Optional<CongestionControlParams> congestionControl,
       Optional<Integer> embeddingProviderRpsLimit) {
+    this(
+        embeddingModelConfig,
+        embeddingClientFactory,
+        namedScheduledExecutorService,
+        metricsFactory,
+        congestionControl,
+        embeddingProviderRpsLimit,
+        DEFAULT_ATTEMPT_DEADLINE);
+  }
+
+  @VisibleForTesting
+  EmbeddingProviderManager(
+      EmbeddingModelConfig embeddingModelConfig,
+      EmbeddingClientFactory embeddingClientFactory,
+      NamedScheduledExecutorService namedScheduledExecutorService,
+      MetricsFactory metricsFactory,
+      Optional<CongestionControlParams> congestionControl,
+      Optional<Integer> embeddingProviderRpsLimit,
+      Duration attemptDeadline) {
+    this.attemptDeadline = attemptDeadline;
     initializeMetrics(embeddingModelConfig, metricsFactory);
     this.metricsFactory = metricsFactory;
     this.embeddingClientFactory = embeddingClientFactory;
@@ -201,7 +236,28 @@ public class EmbeddingProviderManager {
                 serviceTier -> {
                   ErrorHandlingConfig errorHandlingConfig =
                       getWorkloadParamsByTier(serviceTier).errorHandlingConfig();
+                  Timeout<List<VectorOrError>> attemptTimeout =
+                      Timeout.<List<VectorOrError>>of(this.attemptDeadline)
+                          .withInterrupt(true)
+                          .onFailure(
+                              e -> {
+                                this.attemptDeadlineExceededCounters.get(serviceTier).increment();
+                                LOG.warn(
+                                    "Embedding provider call exceeded {} deadline, tier={}",
+                                    this.attemptDeadline,
+                                    serviceTier);
+                              });
+                  // Fail the batch with a transient error once retries are exhausted on deadline.
+                  Fallback<List<VectorOrError>> deadlineAsTransient =
+                      Fallback.<List<VectorOrError>>ofException(
+                              e ->
+                                  new EmbeddingProviderTransientException(
+                                      e.getLastFailure(),
+                                      EmbeddingProviderTransientException.Reason.HTTP_TIMEOUT))
+                          .handle(TimeoutExceededException.class);
+                  // Policies are listed outermost first: the timeout bounds each retry attempt.
                   return Failsafe.with(
+                          deadlineAsTransient,
                           ExponentialBackoffPolicy.builder()
                               .initialDelay(
                                   Duration.ofMillis(errorHandlingConfig.initialRetryWaitMs))
@@ -212,9 +268,11 @@ public class EmbeddingProviderManager {
                               .build()
                               .applyParameters(
                                   new RetryPolicy<List<VectorOrError>>()
-                                      // Only retries for
-                                      // EmbeddingProviderTransientException
-                                      .handle(EmbeddingProviderTransientException.class)
+                                      // Only retries for transient failures and attempts that
+                                      // exceeded the deadline
+                                      .handle(
+                                          EmbeddingProviderTransientException.class,
+                                          TimeoutExceededException.class)
                                       .onRetry(
                                           e -> {
                                             this.retriedAttemptsCounters
@@ -234,7 +292,8 @@ public class EmbeddingProviderManager {
                                           e ->
                                               this.attemptsPerRequestDistributions
                                                   .get(serviceTier)
-                                                  .record(e.getAttemptCount()))))
+                                                  .record(e.getAttemptCount()))),
+                          attemptTimeout)
                       .with(this.namedScheduledExecutorService);
                 },
                 (prev, curr) -> curr));
@@ -286,6 +345,10 @@ public class EmbeddingProviderManager {
           entry.getKey(),
           metricsFactory.counter(
               "retriedAttempts", Tags.of(providerTag, modelTag, entry.getValue())));
+      this.attemptDeadlineExceededCounters.put(
+          entry.getKey(),
+          metricsFactory.counter(
+              "attemptDeadlineExceeded", Tags.of(providerTag, modelTag, entry.getValue())));
       // Number distribution of attempts per request including final success and fail.
       this.attemptsPerRequestDistributions.put(
           entry.getKey(),

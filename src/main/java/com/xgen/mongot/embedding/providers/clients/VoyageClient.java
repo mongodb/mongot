@@ -255,11 +255,13 @@ public class VoyageClient implements ClientInterface {
   public List<VectorOrError> embed(List<String> inputs, EmbeddingRequestContext context)
       throws EmbeddingProviderTransientException, EmbeddingProviderNonTransientException {
     @Var Boolean isAck = null;
+    @Var boolean permitAcquired = false;
     try {
       // Acquire permit only when congestion control is enabled (flex tier only)
       if (this.useFlexTier && this.congestionSemaphore != null) {
         try {
           this.congestionSemaphore.acquire();
+          permitAcquired = true;
         } catch (InterruptedException e) {
           Thread.currentThread().interrupt();
           recordProviderErrorMetric(
@@ -388,7 +390,8 @@ public class VoyageClient implements ClientInterface {
         }
       }
     } finally {
-      if (this.useFlexTier && this.congestionSemaphore != null) {
+      // Only release a permit this call holds; acquire() may have been interrupted.
+      if (permitAcquired && this.congestionSemaphore != null) {
         if (isAck != null) {
           if (isAck) {
             this.aimdSuccessCounter.increment();
