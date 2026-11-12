@@ -34,6 +34,7 @@ java_test_suite(
         "InitialSyncExceptionTest.java",
         "InitialSyncResumeInfoTest.java",
         "MongoDbReplicationConfigTest.java",
+        "MongoDocumentLookupClientTest.java",
         "MongoExceptionUtilsTest.java",
         "MongoViewExceptionUtilsTest.java",
         "OverloadRejectionMetricsTest.java",

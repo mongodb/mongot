@@ -54,6 +54,7 @@ java_library(
         "MaterializedViewDuplicatedArrayElementMetricCounters.java",
         "MetadataNamespace.java",
         "MongoDbReplicationConfig.java",
+        "MongoDocumentLookupClient.java",
         "MongoExceptionUtils.java",
         "MongoViewExceptionUtils.java",
         "NamespaceResolutionException.java",

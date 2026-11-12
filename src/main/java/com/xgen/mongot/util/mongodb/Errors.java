@@ -69,6 +69,8 @@ public class Errors {
   public static final Error SEARCH_INDEX_MANAGEMENT_HOST_UNREACHABLE =
       new Error(508, "SearchIndexManagementHostUnreachable");
 
+  public static final Error COLLECTION_UUID_MISMATCH = new Error(361, "CollectionUUIDMismatch");
+
   public static final Error USER_WRITES_BLOCKED = new Error(371, "UserWritesBlocked");
 
   // SystemOverloadedError category — server under resource pressure.
