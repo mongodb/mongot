@@ -1177,7 +1177,8 @@ public class OnPremMongotBootstrapper {
             featureFlags,
             initialSyncSourceConfig,
             initialSyncHostProvider,
-            catalogAccessGuard);
+            catalogAccessGuard,
+            meterRegistry);
     return PeriodicConfigMonitor.create(configUpdater, DEFAULT_CONFIG_UPDATE_PERIOD, meterRegistry);
   }
 

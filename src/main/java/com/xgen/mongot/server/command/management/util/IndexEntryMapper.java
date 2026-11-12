@@ -1,6 +1,7 @@
 package com.xgen.mongot.server.command.management.util;
 
 import com.xgen.mongot.catalogservice.IndexStatusMapper;
+import com.xgen.mongot.catalogservice.schema.IndexEntry;
 import com.xgen.mongot.catalogservice.schema.IndexStatsEntry;
 import com.xgen.mongot.catalogservice.schema.IndexStatusP;
 import com.xgen.mongot.index.definition.IndexDefinition;
@@ -28,35 +29,53 @@ public class IndexEntryMapper {
       Comparator.comparingInt(SynonymStatus.External::getPriority);
 
   /**
-   * Maps the IndexDefinition returned by the AIC and the IndexStatsEntries for each host into an
-   * IndexEntry to return by ListSearchIndexes.
+   * Maps an AIC entry and the IndexStatsEntries for each host into an IndexEntry to return by
+   * ListSearchIndexes.
    *
-   * @param definition the AIC index definition
+   * <p>The definition is never fully parsed, so an entry this binary can't read is listed the same
+   * way as one it can. Only the type, definition version and its creation time are read from it,
+   * one field at a time, each falling back to its default when missing or invalid; an invalid type
+   * is first taken from the per-host stats. Everything else comes from the entry and the stats.
+   *
+   * @param entry the AIC entry
    * @param customerDef the definition BSON provided by the customer when creating the index
    * @param indexStatsPerServer the IndexStatsEntry for each server in the cluster
    * @param numDocs the number of docs stored in this index
    * @return an IndexEntry object to be returned by ListSearchIndexes
    */
   public static ListSearchIndexesResponseDefinition.IndexEntry toIndexEntry(
-      IndexDefinition definition,
+      IndexEntry entry,
       BsonDocument customerDef,
       Map<String, IndexStatsEntry> indexStatsPerServer,
       Optional<Long> numDocs) {
+    BsonDocument definition = entry.definitionBson();
+    Optional<Long> definitionVersion =
+        IndexDefinition.getDefinitionVersionFromBson(definition)
+            // toDefinitionVersion narrows to int.
+            .filter(version -> version >= Integer.MIN_VALUE && version <= Integer.MAX_VALUE);
+    long latestVersion = definitionVersion.orElse(DEFAULT_INDEX_VERSION);
 
     return new ListSearchIndexesResponseDefinition.IndexEntry(
-        definition.getIndexId(),
-        definition.getName(),
-        IndexMapper.toExternalType(definition.getType()),
+        entry.indexId(),
+        entry.indexKey().indexName(),
+        IndexMapper.toExternalType(
+            // First thin-parse catalog raw definition (if missing, defaults to type: search)
+            // If that's present but invalid, fallback to type from IndexStatsEntry
+            // If there are no entries to take a type from, then fallback to default type: search
+            IndexDefinition.getTypeFromBson(definition)
+                .or(
+                    () ->
+                        indexStatsPerServer.values().stream()
+                            .map(IndexStatsEntry::type)
+                            .findFirst())
+                .orElse(IndexDefinition.Type.SEARCH)),
         IndexMapper.toExternalStatus(
-            computeConsolidatedIndexStatus(
-                indexStatsPerServer.values(),
-                definition.getDefinitionVersion().orElse(DEFAULT_INDEX_VERSION))),
+            computeConsolidatedIndexStatus(indexStatsPerServer.values(), latestVersion)),
         areAllIndexesQueryable(indexStatsPerServer.values()),
         toDefinitionVersion(
-            definition.getDefinitionVersion(), definition.getDefinitionVersionCreatedAt()),
+            definitionVersion, IndexDefinition.getDefinitionVersionCreatedAtFromBson(definition)),
         customerDef,
-        toHostStatusDetails(
-            indexStatsPerServer, definition.getDefinitionVersion().orElse(DEFAULT_INDEX_VERSION)),
+        toHostStatusDetails(indexStatsPerServer, latestVersion),
         computeConsolidatedSynonymStatus(indexStatsPerServer.values()),
         computeConsolidatedSynonymStatusDetails(indexStatsPerServer.values()),
         numDocs);

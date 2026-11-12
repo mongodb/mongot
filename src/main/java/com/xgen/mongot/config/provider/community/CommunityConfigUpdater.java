@@ -12,6 +12,7 @@ import com.xgen.mongot.catalogservice.CatalogAccessGuard;
 import com.xgen.mongot.catalogservice.MetadataServiceException;
 import com.xgen.mongot.catalogservice.TopologyMismatchException;
 import com.xgen.mongot.catalogservice.schema.AuthoritativeIndexKey;
+import com.xgen.mongot.catalogservice.schema.IndexEntry;
 import com.xgen.mongot.config.manager.ConfigManager;
 import com.xgen.mongot.config.provider.mongod.ConfigUpdaterUtils;
 import com.xgen.mongot.config.updater.ConfigUpdater;
@@ -19,24 +20,31 @@ import com.xgen.mongot.config.updater.RetriableConfigUpdateException;
 import com.xgen.mongot.config.util.ViewValidator;
 import com.xgen.mongot.featureflag.Feature;
 import com.xgen.mongot.featureflag.FeatureFlags;
+import com.xgen.mongot.index.IndexMetricsUpdater;
 import com.xgen.mongot.index.definition.IndexDefinition;
 import com.xgen.mongot.index.definition.InvalidViewDefinitionException;
 import com.xgen.mongot.index.definition.SearchIndexDefinition;
 import com.xgen.mongot.index.definition.VectorIndexDefinition;
 import com.xgen.mongot.index.definition.ViewDefinition;
+import com.xgen.mongot.metrics.MetricsFactory;
+import com.xgen.mongot.util.bson.parser.BsonDocumentParser;
 import com.xgen.mongot.util.bson.parser.BsonParseException;
 import com.xgen.mongot.util.mongodb.CheckedMongoException;
 import com.xgen.mongot.util.mongodb.ConnectionInfo;
 import com.xgen.mongot.util.mongodb.MongoDbMetadataClient;
 import com.xgen.mongot.util.mongodb.SyncSourceConfig;
 import com.xgen.mongot.util.mongodb.serialization.MongoDbCollectionInfos;
+import io.micrometer.core.instrument.MeterRegistry;
 import java.util.ArrayList;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Collectors;
+import org.bson.types.ObjectId;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -50,12 +58,21 @@ public class CommunityConfigUpdater implements ConfigUpdater {
   // heartbeat gap from installing a NoOp manager.
   private static final int MISS_THRESHOLD = 5;
 
+  private static final String UNREADABLE_INDEX_DEFINITIONS_METRIC_NAME =
+      "unreadableIndexDefinitions";
+
   private final AuthoritativeIndexCatalog authoritativeIndexCatalog;
   private final MongoDbMetadataClient mongoDbMetadataClient;
   private final ConfigManager configManager;
   private final FeatureFlags featureFlags;
   private final InitialSyncHostProvider initialSyncHostProvider;
   private final CatalogAccessGuard catalogAccessGuard;
+
+  /**
+   * Number of AIC entries whose definition this binary can't parse, as of the last update(). Sits
+   * next to the per-index quarantine gauge in the index stats namespace.
+   */
+  private final AtomicLong unreadableIndexDefinitionsGauge;
 
   @GuardedBy("this")
   private SyncSourceConfig syncSourceConfig;
@@ -69,6 +86,11 @@ public class CommunityConfigUpdater implements ConfigUpdater {
   @GuardedBy("this")
   private volatile boolean closed;
 
+  // Ids whose AIC definition was unparsable on the last update(). Their live definitions are older
+  // than the AIC's, so view updates must not write them back over it.
+  @GuardedBy("this")
+  private Set<ObjectId> lastUnreadableIndexIds;
+
   public CommunityConfigUpdater(
       AuthoritativeIndexCatalog authoritativeIndexCatalog,
       MongoDbMetadataClient mongoDbMetadataClient,
@@ -76,7 +98,8 @@ public class CommunityConfigUpdater implements ConfigUpdater {
       FeatureFlags featureFlags,
       SyncSourceConfig initialSyncSourceConfig,
       InitialSyncHostProvider initialSyncHostProvider,
-      CatalogAccessGuard catalogAccessGuard) {
+      CatalogAccessGuard catalogAccessGuard,
+      MeterRegistry meterRegistry) {
     this.authoritativeIndexCatalog = authoritativeIndexCatalog;
     this.mongoDbMetadataClient = mongoDbMetadataClient;
     this.configManager = configManager;
@@ -84,10 +107,14 @@ public class CommunityConfigUpdater implements ConfigUpdater {
     this.syncSourceConfig = initialSyncSourceConfig;
     this.initialSyncHostProvider = initialSyncHostProvider;
     this.catalogAccessGuard = catalogAccessGuard;
+    this.unreadableIndexDefinitionsGauge =
+        new MetricsFactory(IndexMetricsUpdater.NAMESPACE, meterRegistry)
+            .numGauge(UNREADABLE_INDEX_DEFINITIONS_METRIC_NAME);
 
     this.mongodHostMissCount = 0;
     this.mongosHostMissCount = 0;
     this.closed = false;
+    this.lastUnreadableIndexIds = Set.of();
   }
 
   @Override
@@ -125,9 +152,9 @@ public class CommunityConfigUpdater implements ConfigUpdater {
 
     // Regardless of whether applying view updates succeeded, query the AIC for the updated list of
     // desired index definitions.
-    List<IndexDefinition> desiredDefinitions;
+    List<IndexEntry> entries;
     try {
-      desiredDefinitions = this.authoritativeIndexCatalog.listIndexDefinitions();
+      entries = this.authoritativeIndexCatalog.listIndexes();
     } catch (MetadataServiceException e) {
       // CommunityConfigUpdater may have started before mongod is available or we received a
       // transient error because mongod is unavailable.
@@ -139,6 +166,52 @@ public class CommunityConfigUpdater implements ConfigUpdater {
           e);
       return;
     }
+
+    // Unparsable entries are still desired; naming them as unreadable keeps reconciliation from
+    // dropping their local indexes.
+    List<IndexDefinition> desiredDefinitions = new ArrayList<>();
+    Set<ObjectId> unreadableIndexIds = new HashSet<>();
+    for (IndexEntry entry : entries) {
+      IndexDefinition definition;
+      // Add only after the parser closes: close() is where unknown fields are rejected.
+      try (var parser = BsonDocumentParser.fromRoot(entry.definitionBson()).build()) {
+        definition = IndexDefinition.fromBson(parser);
+      } catch (BsonParseException e) {
+        // This runs every tick, so warn only when the entry first becomes unreadable.
+        if (!this.lastUnreadableIndexIds.contains(entry.indexId())) {
+          LOG.atWarn()
+              .addKeyValue("indexId", entry.indexId())
+              .addKeyValue("indexName", entry.indexKey().indexName())
+              .addKeyValue("parseError", e.getMessage())
+              .log(
+                  "Index definition in Authoritative Index Catalog is unparsable; "
+                      + "keeping local index as unreadable");
+        }
+        unreadableIndexIds.add(entry.indexId());
+        continue;
+      }
+      if (this.lastUnreadableIndexIds.contains(entry.indexId())) {
+        LOG.atInfo()
+            .addKeyValue("indexId", entry.indexId())
+            .addKeyValue("indexName", entry.indexKey().indexName())
+            .log("Index definition in Authoritative Index Catalog is readable again");
+      }
+      desiredDefinitions.add(definition);
+    }
+    this.lastUnreadableIndexIds = Set.copyOf(unreadableIndexIds);
+    this.unreadableIndexDefinitionsGauge.set(unreadableIndexIds.size());
+
+    if (!unreadableIndexIds.isEmpty()) {
+      LOG.atWarn()
+          .addKeyValue("unreadableIndexCount", unreadableIndexIds.size())
+          .addKeyValue(
+              "unreadableIndexIds",
+              unreadableIndexIds.stream().map(ObjectId::toHexString).sorted().toList())
+          .log(
+              "Authoritative Index Catalog has index definitions this mongot can't parse; "
+                  + "keeping their local indexes as unreadable");
+    }
+
     IndexesByType indexesByType = IndexesByType.fromIndexDefinitions(desiredDefinitions);
 
     Set<UUID> directMongodCollectionSet =
@@ -150,15 +223,12 @@ public class CommunityConfigUpdater implements ConfigUpdater {
                 Optional.empty())
             : Set.of();
 
-    // TODO(CLOUDP-442253): pass the ids of AIC rows whose definition failed to parse. The listing
-    // does not report them yet, so on Community/EA an unreadable definition is still diffed as a
-    // deletion and its quarantined index dropped.
     this.configManager.update(
         indexesByType.vectorIndexes,
         indexesByType.searchIndexes,
         List.of(),
         directMongodCollectionSet,
-        Set.of());
+        unreadableIndexIds);
   }
 
   @GuardedBy("this")
@@ -204,9 +274,12 @@ public class CommunityConfigUpdater implements ConfigUpdater {
   @GuardedBy("this")
   private void updateIndexesWithViews()
       throws CheckedMongoException, BsonParseException, MetadataServiceException {
+    // Leave these to a mongot that can read the AIC definition.
+    Set<ObjectId> skippedIndexIds = this.lastUnreadableIndexIds;
     List<IndexDefinition> indexesWithViews =
         this.configManager.getLiveIndexes().stream()
             .filter(index -> index.getView().isPresent())
+            .filter(index -> !skippedIndexIds.contains(index.getIndexId()))
             .toList();
     Set<String> usedDatabases =
         indexesWithViews.stream().map(IndexDefinition::getDatabase).collect(Collectors.toSet());

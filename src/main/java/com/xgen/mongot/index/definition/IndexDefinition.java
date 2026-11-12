@@ -11,11 +11,13 @@ import com.xgen.mongot.index.version.UserIndexVersion;
 import com.xgen.mongot.util.FieldPath;
 import com.xgen.mongot.util.bson.parser.BsonDocumentParser;
 import com.xgen.mongot.util.bson.parser.BsonParseException;
+import com.xgen.mongot.util.bson.parser.DateUtil;
 import com.xgen.mongot.util.bson.parser.DocumentEncodable;
 import com.xgen.mongot.util.bson.parser.DocumentParser;
 import com.xgen.mongot.util.bson.parser.Field;
 import com.xgen.mongot.util.bson.parser.Field.Required;
 import com.xgen.mongot.util.bson.parser.Field.WithDefault;
+import java.time.DateTimeException;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
@@ -230,6 +232,32 @@ public sealed interface IndexDefinition extends DocumentEncodable
       ObjectId indexId = parser.getField(IndexDefinition.Fields.INDEX_ID).unwrap();
       return Optional.of(indexId);
     } catch (BsonParseException parseException) {
+      return Optional.empty();
+    }
+  }
+
+  /** Returns {@code SEARCH} if {@code type} is missing, and empty if it is invalid. */
+  static Optional<Type> getTypeFromBson(BsonDocument document) {
+    try (var parser = BsonDocumentParser.fromRoot(document).allowUnknownFields(true).build()) {
+      return Optional.of(parser.getField(Fields.TYPE).unwrap());
+    } catch (BsonParseException parseException) {
+      return Optional.empty();
+    }
+  }
+
+  static Optional<Long> getDefinitionVersionFromBson(BsonDocument document) {
+    try (var parser = BsonDocumentParser.fromRoot(document).allowUnknownFields(true).build()) {
+      return parser.getField(Fields.DEFINITION_VERSION).unwrap();
+    } catch (BsonParseException parseException) {
+      return Optional.empty();
+    }
+  }
+
+  static Optional<Instant> getDefinitionVersionCreatedAtFromBson(BsonDocument document) {
+    try (var parser = BsonDocumentParser.fromRoot(document).allowUnknownFields(true).build()) {
+      return DateUtil.parseInstantFromString(
+          parser, DATE_FORMAT, Fields.DEFINITION_VERSION_CREATED_AT);
+    } catch (BsonParseException | DateTimeException parseException) {
       return Optional.empty();
     }
   }

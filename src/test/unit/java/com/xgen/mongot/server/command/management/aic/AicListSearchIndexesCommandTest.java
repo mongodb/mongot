@@ -45,13 +45,17 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import org.bson.BsonArray;
+import org.bson.BsonBoolean;
 import org.bson.BsonDocument;
+import org.bson.BsonInt32;
 import org.bson.BsonTimestamp;
 import org.bson.types.ObjectId;
 import org.junit.Before;
 import org.junit.Test;
 
 public class AicListSearchIndexesCommandTest {
+  private static final String UNREADABLE_DEFINITION_INDEX_NAME = "unreadable-definition-index";
+
   private AuthoritativeIndexCatalog mockAic;
   private IndexStats mockIndexStats;
   private ServerState mockServerState;
@@ -666,32 +670,109 @@ public class AicListSearchIndexesCommandTest {
   }
 
   @Test
-  public void testUnparsableDefinitionIsSkipped() throws Exception {
-    // One valid index and one with an unparsable definitionBson
+  public void listSearchIndexes_unreadableDefinition_isListed() throws Exception {
     var validIndex = createIndexDefinition(INDEX_NAME);
-    BsonDocument unparsableBson = new BsonDocument();
-    var unparsableEntry =
-        new IndexEntry(
-            new AuthoritativeIndexKey(COLLECTION_UUID, "unparsable-index"),
-            new ObjectId(),
-            1,
-            unparsableBson,
-            Optional.empty());
-
+    IndexEntry unreadableEntry =
+        createEntryWithUnreadableDefinition(new ObjectId(), Optional.empty());
     when(this.mockAic.listIndexes(COLLECTION_UUID))
-        .thenReturn(List.of(toIndexEntry(validIndex), unparsableEntry));
+        .thenReturn(List.of(toIndexEntry(validIndex), unreadableEntry));
     when(this.mockIndexStats.list(any(BsonDocument.class))).thenReturn(List.of());
     when(this.mockServerState.list(any(BsonDocument.class))).thenReturn(List.of());
 
-    var definition = createListDefinition();
-    var command = createCommand(definition);
-
-    BsonDocument response = command.run();
+    BsonDocument response = createCommand(createListDefinition()).run();
     BsonArray batch = response.getDocument("cursor").getArray("firstBatch");
 
-    // Only the parseable index should appear; the unparsable one is silently skipped
     assertEquals(1, response.getInt32("ok").getValue());
+    assertEquals(2, batch.size());
+    assertEquals(INDEX_NAME, batch.get(0).asDocument().getString("name").getValue());
+    BsonDocument unreadableRow = batch.get(1).asDocument();
+    assertEquals(unreadableEntry.indexId().toHexString(), unreadableRow.getString("id").getValue());
+    assertEquals(UNREADABLE_DEFINITION_INDEX_NAME, unreadableRow.getString("name").getValue());
+    assertEquals("search", unreadableRow.getString("type").getValue());
+    // No host has reported stats for it yet.
+    assertEquals("PENDING", unreadableRow.getString("status").getValue());
+    assertFalse(unreadableRow.getBoolean("queryable").getValue());
+    assertTrue(unreadableRow.getArray("statusDetail").isEmpty());
+    assertEquals(unreadableEntry.definitionBson(), unreadableRow.getDocument("latestDefinition"));
+  }
+
+  @Test
+  public void
+      listSearchIndexes_unreadableDefinitionWithCustomerDefinition_returnsCustomerDefinition()
+          throws Exception {
+    BsonDocument customerDefinition =
+        new BsonDocument("mappings", new BsonDocument("dynamic", BsonBoolean.TRUE));
+    when(this.mockAic.listIndexes(COLLECTION_UUID))
+        .thenReturn(
+            List.of(
+                createEntryWithUnreadableDefinition(
+                    new ObjectId(), Optional.of(customerDefinition))));
+    when(this.mockIndexStats.list(any(BsonDocument.class))).thenReturn(List.of());
+    when(this.mockServerState.list(any(BsonDocument.class))).thenReturn(List.of());
+
+    BsonDocument response = createCommand(createListDefinition()).run();
+    BsonArray batch = response.getDocument("cursor").getArray("firstBatch");
+
+    assertEquals(1, batch.size());
+    assertEquals(customerDefinition, batch.getFirst().asDocument().getDocument("latestDefinition"));
+  }
+
+  @Test
+  public void listSearchIndexes_filterByNameOfOtherIndex_excludesEntryWithUnreadableDefinition()
+      throws Exception {
+    var validIndex = createIndexDefinition(INDEX_NAME);
+    when(this.mockAic.listIndexes(COLLECTION_UUID))
+        .thenReturn(
+            List.of(
+                toIndexEntry(validIndex),
+                createEntryWithUnreadableDefinition(new ObjectId(), Optional.empty())));
+    when(this.mockIndexStats.list(any(BsonDocument.class))).thenReturn(List.of());
+    when(this.mockServerState.list(any(BsonDocument.class))).thenReturn(List.of());
+
+    var definition =
+        (ListSearchIndexesCommandDefinition)
+            ManageSearchIndexCommandDefinitionBuilder.listAggregation()
+                .withIndexName(INDEX_NAME)
+                .buildSearchIndexCommand();
+    BsonArray batch = createCommand(definition).run().getDocument("cursor").getArray("firstBatch");
+
     assertEquals(1, batch.size());
     assertEquals(INDEX_NAME, batch.getFirst().asDocument().getString("name").getValue());
+  }
+
+  @Test
+  public void listSearchIndexes_filterByIdOfEntryWithUnreadableDefinition_returnsOnlyIt()
+      throws Exception {
+    var validIndex = createIndexDefinition(INDEX_NAME);
+    ObjectId unreadableIndexId = new ObjectId();
+    when(this.mockAic.listIndexes(COLLECTION_UUID))
+        .thenReturn(
+            List.of(
+                toIndexEntry(validIndex),
+                createEntryWithUnreadableDefinition(unreadableIndexId, Optional.empty())));
+    when(this.mockIndexStats.list(any(BsonDocument.class))).thenReturn(List.of());
+    when(this.mockServerState.list(any(BsonDocument.class))).thenReturn(List.of());
+
+    var definition =
+        (ListSearchIndexesCommandDefinition)
+            ManageSearchIndexCommandDefinitionBuilder.listAggregation()
+                .withIndexId(unreadableIndexId)
+                .buildSearchIndexCommand();
+    BsonArray batch = createCommand(definition).run().getDocument("cursor").getArray("firstBatch");
+
+    assertEquals(1, batch.size());
+    assertEquals(
+        UNREADABLE_DEFINITION_INDEX_NAME,
+        batch.getFirst().asDocument().getString("name").getValue());
+  }
+
+  private IndexEntry createEntryWithUnreadableDefinition(
+      ObjectId indexId, Optional<BsonDocument> customerDefinition) {
+    return new IndexEntry(
+        new AuthoritativeIndexKey(COLLECTION_UUID, UNREADABLE_DEFINITION_INDEX_NAME),
+        indexId,
+        1,
+        new BsonDocument("fieldFromTheFuture", new BsonInt32(1)),
+        customerDefinition);
   }
 }

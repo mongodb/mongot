@@ -6,6 +6,8 @@ import static org.junit.Assert.assertNotNull;
 import static org.junit.Assert.assertTrue;
 
 import com.xgen.mongot.catalogservice.IndexStatusMapper;
+import com.xgen.mongot.catalogservice.schema.AuthoritativeIndexKey;
+import com.xgen.mongot.catalogservice.schema.IndexEntry;
 import com.xgen.mongot.catalogservice.schema.IndexStatsEntry;
 import com.xgen.mongot.catalogservice.schema.IndexStatusP;
 import com.xgen.mongot.index.definition.IndexDefinition;
@@ -22,15 +24,23 @@ import com.xgen.testing.mongot.index.definition.SearchIndexDefinitionBuilder;
 import com.xgen.testing.mongot.index.definition.SynonymMappingDefinitionBuilder;
 import com.xgen.testing.mongot.index.definition.VectorIndexDefinitionBuilder;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import org.bson.BsonArray;
+import org.bson.BsonDecimal128;
 import org.bson.BsonDocument;
+import org.bson.BsonDouble;
+import org.bson.BsonInt32;
+import org.bson.BsonInt64;
 import org.bson.BsonString;
 import org.bson.BsonTimestamp;
+import org.bson.BsonValue;
+import org.bson.types.Decimal128;
 import org.bson.types.ObjectId;
 import org.junit.Test;
 
@@ -43,7 +53,143 @@ public class IndexEntryMapperTest {
   private static final UUID TEST_COLLECTION_UUID = UUID.randomUUID();
   private static final ObjectId TEST_SERVER_ID = new ObjectId();
   private static final String TEST_HOSTNAME = "host1";
-  private static final Instant TEST_INSTANT = Instant.now();
+  // Whole seconds, as stored in the catalog's definitionVersionCreatedAt.
+  private static final Instant TEST_INSTANT = Instant.now().truncatedTo(ChronoUnit.SECONDS);
+
+  @Test
+  public void toIndexEntry_rawFieldsAndStatsPresent_computesEntry() {
+    Instant createdAt = Instant.parse("2026-10-27T09:41:52Z");
+    BsonDocument rawDefinition =
+        new BsonDocument("type", new BsonString("vectorSearch"))
+            .append("definitionVersion", new BsonInt64(3))
+            .append(
+                "definitionVersionCreatedAt",
+                new BsonString(IndexDefinition.DATE_FORMAT.format(createdAt)))
+            .append("fieldFromTheFuture", new BsonInt32(1));
+    BsonDocument customerDefinition = new BsonDocument("fields", new BsonArray());
+
+    // The host is on version 3, so it only reads as READY if the version was read from the raw
+    // definition rather than defaulted to 0.
+    Map<String, IndexStatsEntry> indexStats =
+        Map.of(
+            TEST_HOSTNAME,
+            createSearchIndexStatsEntry(
+                IndexStatus.StatusCode.STEADY, 3L, true, Optional.of(createSynonymMap())));
+
+    ListSearchIndexesResponseDefinition.IndexEntry result =
+        IndexEntryMapper.toIndexEntry(
+            createEntryWithUnreadableDefinition(rawDefinition),
+            customerDefinition,
+            indexStats,
+            Optional.of(7L));
+
+    assertEquals(TEST_INDEX_ID, result.indexId());
+    assertEquals(TEST_INDEX_NAME, result.name());
+    assertEquals("vectorSearch", result.type());
+    assertEquals("READY", result.status());
+    assertTrue(result.queryable());
+    assertEquals(3, result.latestDefinitionVersion().version());
+    assertEquals(createdAt, result.latestDefinitionVersion().createdAt());
+    assertEquals(customerDefinition, result.latestDefinition());
+    assertEquals(1, result.hostStatusDetails().size());
+    assertTrue(result.synonymMappingStatus().isPresent());
+    assertTrue(result.synonymMappingStatusDetail().isPresent());
+    assertEquals(Optional.of(7L), result.numDocs());
+  }
+
+  @Test
+  public void toIndexEntry_invalidTypeWithStats_usesTypeFromStats() {
+    BsonDocument rawDefinition = new BsonDocument("type", new BsonInt32(5));
+    Map<String, IndexStatsEntry> indexStats =
+        Map.of(
+            TEST_HOSTNAME,
+            createVectorIndexStatsEntry(IndexStatus.StatusCode.STEADY, 0L, Optional.empty()));
+
+    ListSearchIndexesResponseDefinition.IndexEntry result =
+        IndexEntryMapper.toIndexEntry(
+            createEntryWithUnreadableDefinition(rawDefinition),
+            rawDefinition,
+            indexStats,
+            Optional.empty());
+
+    assertEquals("vectorSearch", result.type());
+  }
+
+  @Test
+  public void toIndexEntry_missingTypeWithVectorStats_usesSearch() {
+    // A missing type means search, as in a full parse, so the stats are not consulted.
+    BsonDocument rawDefinition = new BsonDocument("fieldFromTheFuture", new BsonInt32(1));
+    Map<String, IndexStatsEntry> indexStats =
+        Map.of(
+            TEST_HOSTNAME,
+            createVectorIndexStatsEntry(IndexStatus.StatusCode.STEADY, 0L, Optional.empty()));
+
+    ListSearchIndexesResponseDefinition.IndexEntry result =
+        IndexEntryMapper.toIndexEntry(
+            createEntryWithUnreadableDefinition(rawDefinition),
+            rawDefinition,
+            indexStats,
+            Optional.empty());
+
+    assertEquals("search", result.type());
+  }
+
+  @Test
+  public void toIndexEntry_rawFieldsMissingOrWrongType_usesDefaults() {
+    BsonDocument wrongTypes =
+        new BsonDocument("type", new BsonInt32(5))
+            .append("definitionVersion", new BsonString("three"))
+            .append("definitionVersionCreatedAt", new BsonString("not a date"));
+
+    // A type value this binary doesn't know, e.g. one added by a newer version.
+    BsonDocument unknownType = new BsonDocument("type", new BsonString("futureType"));
+
+    for (BsonDocument rawDefinition : List.of(new BsonDocument(), wrongTypes, unknownType)) {
+      Instant before = Instant.now();
+
+      ListSearchIndexesResponseDefinition.IndexEntry result =
+          IndexEntryMapper.toIndexEntry(
+              createEntryWithUnreadableDefinition(rawDefinition),
+              rawDefinition,
+              Map.of(),
+              Optional.empty());
+
+      assertEquals(rawDefinition.toJson(), "search", result.type());
+      assertEquals(rawDefinition.toJson(), 0, result.latestDefinitionVersion().version());
+      assertFalse(
+          rawDefinition.toJson(), result.latestDefinitionVersion().createdAt().isBefore(before));
+    }
+  }
+
+  @Test
+  public void toIndexEntry_definitionVersionNotConvertibleToInt_usesDefault() {
+    for (BsonValue version :
+        List.of(
+            new BsonDecimal128(Decimal128.NaN),
+            new BsonDecimal128(Decimal128.POSITIVE_INFINITY),
+            new BsonInt64(Long.MAX_VALUE),
+            new BsonDouble(3.7))) {
+      BsonDocument rawDefinition = new BsonDocument("definitionVersion", version);
+
+      ListSearchIndexesResponseDefinition.IndexEntry result =
+          IndexEntryMapper.toIndexEntry(
+              createEntryWithUnreadableDefinition(rawDefinition),
+              rawDefinition,
+              Map.of(),
+              Optional.empty());
+
+      assertEquals(version.toString(), 0, result.latestDefinitionVersion().version());
+    }
+  }
+
+  private static IndexEntry createEntryWithUnreadableDefinition(BsonDocument rawDefinition) {
+    return new IndexEntry(
+        new AuthoritativeIndexKey(TEST_COLLECTION_UUID, TEST_INDEX_NAME),
+        TEST_INDEX_ID,
+        1,
+        rawDefinition,
+        Optional.empty());
+  }
 
   @Test
   public void testToIndexEntry_searchIndex_withAllFields() {
@@ -56,7 +202,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertNotNull(result);
     assertEquals(TEST_INDEX_ID, result.indexId());
@@ -84,7 +230,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertNotNull(result);
     assertEquals(0, result.latestDefinitionVersion().version());
@@ -101,7 +247,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertNotNull(result);
     assertEquals("PENDING", result.status()); // UNKNOWN maps to PENDING
@@ -129,7 +275,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertNotNull(result);
     assertTrue("synonymMappingStatus should be present", result.synonymMappingStatus().isPresent());
@@ -153,7 +299,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertNotNull(result);
     assertTrue("synonymMappingStatus should be empty", result.synonymMappingStatus().isEmpty());
@@ -186,7 +332,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertNotNull(result);
     assertTrue("synonymMappingStatus should be present", result.synonymMappingStatus().isPresent());
@@ -221,7 +367,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertNotNull(result);
     assertTrue(
@@ -254,7 +400,7 @@ public class IndexEntryMapperTest {
 
       ListSearchIndexesResponseDefinition.IndexEntry result =
           IndexEntryMapper.toIndexEntry(
-              definition, definition.toBson(), indexStats, Optional.empty());
+              entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
       assertNotNull(result);
       assertTrue(
@@ -274,7 +420,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertNotNull(result);
     assertTrue("synonymMappingStatus should be empty", result.synonymMappingStatus().isEmpty());
@@ -301,7 +447,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertNotNull(result);
     assertTrue("synonymMappingStatus should be present", result.synonymMappingStatus().isPresent());
@@ -327,7 +473,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertNotNull(result);
     assertTrue(
@@ -374,7 +520,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertNotNull(result);
     assertTrue("synonymMappingStatus should be present", result.synonymMappingStatus().isPresent());
@@ -399,7 +545,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertNotNull(result);
     assertEquals(TEST_INDEX_ID, result.indexId());
@@ -430,7 +576,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertNotNull(result);
     assertEquals(0, result.latestDefinitionVersion().version());
@@ -457,7 +603,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertNotNull(result);
     assertEquals(1, result.hostStatusDetails().size());
@@ -489,7 +635,7 @@ public class IndexEntryMapperTest {
 
       ListSearchIndexesResponseDefinition.IndexEntry result =
           IndexEntryMapper.toIndexEntry(
-              definition, definition.toBson(), indexStats, Optional.empty());
+              entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
       assertNotNull("Result should not be null for status: " + statusCode, result);
       assertNotNull("Status should not be null for: " + statusCode, result.status());
@@ -513,7 +659,7 @@ public class IndexEntryMapperTest {
 
       ListSearchIndexesResponseDefinition.IndexEntry result =
           IndexEntryMapper.toIndexEntry(
-              definition, definition.toBson(), indexStats, Optional.empty());
+              entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
       assertTrue("Should be queryable for status: " + statusCode, result.queryable());
     }
@@ -536,7 +682,7 @@ public class IndexEntryMapperTest {
 
       ListSearchIndexesResponseDefinition.IndexEntry result =
           IndexEntryMapper.toIndexEntry(
-              definition, definition.toBson(), indexStats, Optional.empty());
+              entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
       assertFalse("Should not be queryable for status: " + statusCode, result.queryable());
     }
@@ -554,7 +700,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     // An index that doesn't exist should not be queryable
     assertFalse("Index with DOES_NOT_EXIST should not be queryable", result.queryable());
@@ -584,7 +730,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertTrue(result.queryable());
     assertEquals(3, result.hostStatusDetails().size());
@@ -615,7 +761,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertFalse(result.queryable());
     assertEquals(3, result.hostStatusDetails().size());
@@ -642,7 +788,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     // Should not be queryable when all indexes don't exist
     assertFalse("All indexes with DOES_NOT_EXIST should not be queryable", result.queryable());
@@ -660,7 +806,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertNotNull(result);
     assertEquals(5, result.latestDefinitionVersion().version());
@@ -678,7 +824,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertNotNull(result);
     assertEquals(0, result.latestDefinitionVersion().version());
@@ -697,7 +843,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertNotNull(result);
     assertEquals(100, result.hostStatusDetails().size());
@@ -723,7 +869,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertNotNull(result);
     assertEquals("FAILED", result.status());
@@ -762,7 +908,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertEquals("READY", result.status());
     assertTrue(result.queryable());
@@ -785,7 +931,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertNotNull(result);
     // Should use DEFAULT_INDEX_VERSION (0L) when definition version is absent
@@ -816,7 +962,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertNotNull(result);
     assertEquals(3, result.hostStatusDetails().size());
@@ -842,7 +988,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertNotNull(result);
     assertEquals(2, result.hostStatusDetails().size());
@@ -871,7 +1017,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertNotNull(result);
     assertEquals("PENDING", result.status());
@@ -920,7 +1066,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertNotNull(result);
     assertEquals("BUILDING", result.status());
@@ -993,7 +1139,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            mainDefinition, mainDefinition.toBson(), indexStats, Optional.empty());
+            entryFor(mainDefinition), mainDefinition.toBson(), indexStats, Optional.empty());
 
     assertNotNull(result);
     assertEquals("READY", result.status());
@@ -1045,7 +1191,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertNotNull(result);
     assertEquals("PENDING", result.status());
@@ -1078,7 +1224,8 @@ public class IndexEntryMapperTest {
         createSearchIndexStatsEntry(IndexStatus.StatusCode.STEADY, 1L, false, Optional.empty()));
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
-        IndexEntryMapper.toIndexEntry(definition, customCustomerDef, indexStats, Optional.empty());
+        IndexEntryMapper.toIndexEntry(
+            entryFor(definition), customCustomerDef, indexStats, Optional.empty());
 
     assertNotNull(result);
     assertEquals(customCustomerDef, result.latestDefinition());
@@ -1094,7 +1241,8 @@ public class IndexEntryMapperTest {
         createSearchIndexStatsEntry(IndexStatus.StatusCode.STEADY, 1L, false, Optional.empty()));
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
-        IndexEntryMapper.toIndexEntry(definition, emptyCustomerDef, indexStats, Optional.empty());
+        IndexEntryMapper.toIndexEntry(
+            entryFor(definition), emptyCustomerDef, indexStats, Optional.empty());
 
     assertNotNull(result);
     assertEquals(emptyCustomerDef, result.latestDefinition());
@@ -1123,7 +1271,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertEquals("STALE", result.status());
     assertTrue("STALE is query-serviceable", result.queryable());
@@ -1158,7 +1306,7 @@ public class IndexEntryMapperTest {
 
     ListSearchIndexesResponseDefinition.IndexEntry result =
         IndexEntryMapper.toIndexEntry(
-            definition, definition.toBson(), indexStats, Optional.empty());
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
 
     assertEquals("FAILED", result.status());
     assertFalse(result.queryable());
@@ -1349,5 +1497,14 @@ public class IndexEntryMapperTest {
     synonymMap.put(
         "synonym2", new SynonymDetailedStatus(SynonymStatus.INITIAL_SYNC, Optional.of("Syncing")));
     return synonymMap;
+  }
+
+  private static IndexEntry entryFor(IndexDefinition definition) {
+    return new IndexEntry(
+        new AuthoritativeIndexKey(definition.getCollectionUuid(), definition.getName()),
+        definition.getIndexId(),
+        1,
+        definition.toBson(),
+        Optional.empty());
   }
 }

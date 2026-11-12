@@ -10,7 +10,6 @@ import com.xgen.mongot.catalogservice.schema.IndexEntry;
 import com.xgen.mongot.catalogservice.schema.IndexStatsEntry;
 import com.xgen.mongot.catalogservice.schema.ServerStateEntry;
 import com.xgen.mongot.config.manager.CachedIndexInfoProvider;
-import com.xgen.mongot.index.definition.IndexDefinition;
 import com.xgen.mongot.server.command.Command;
 import com.xgen.mongot.server.command.management.definition.ListSearchIndexesCommandDefinition;
 import com.xgen.mongot.server.command.management.definition.ListSearchIndexesResponseDefinition;
@@ -21,8 +20,6 @@ import com.xgen.mongot.server.command.management.util.IndexEntryMapper;
 import com.xgen.mongot.server.message.MessageUtils;
 import com.xgen.mongot.util.BsonUtils;
 import com.xgen.mongot.util.CollectionUtils;
-import com.xgen.mongot.util.bson.parser.BsonDocumentParser;
-import com.xgen.mongot.util.bson.parser.BsonParseException;
 import com.xgen.mongot.util.mongodb.CheckedMongoException;
 import com.xgen.mongot.util.mongodb.Errors;
 import java.util.ArrayList;
@@ -143,8 +140,8 @@ public class AicListSearchIndexesCommand implements Command {
   }
 
   /**
-   * For all indexes matching the queries filter expression, returns the latest {@link
-   * IndexDefinition} and it's {@link IndexStatsEntry} per server.
+   * For all indexes matching the queries filter expression, returns the AIC entry and its {@link
+   * IndexStatsEntry} per server.
    */
   List<IndexAndStats> getMatchingIndexesAndStats() throws MetadataServiceException {
     List<IndexEntry> matchingIndexes = findMatchingIndexes();
@@ -167,19 +164,9 @@ public class AicListSearchIndexesCommand implements Command {
 
     List<IndexAndStats> resultList = new ArrayList<>();
     for (IndexEntry indexEntry : matchingIndexes) {
-      IndexDefinition indexDefinition;
-      try (var parser = BsonDocumentParser.fromRoot(indexEntry.definitionBson()).build()) {
-        indexDefinition = IndexDefinition.fromBson(parser);
-      } catch (BsonParseException e) {
-        LOG.atWarn()
-            .addKeyValue("indexEntry", indexEntry)
-            .setCause(e)
-            .log("Skipping index with unparsable definition in listSearchIndexes");
-        continue;
-      }
       resultList.add(
           new IndexAndStats(
-              indexDefinition,
+              indexEntry,
               indexEntry.customerDefinition().orElse(indexEntry.definitionBson()),
               getIndexStatsPerServer(indexEntry.indexId(), activeServers),
               getNumDocs(indexEntry.indexId(), numDocsByIndex)));
@@ -265,7 +252,7 @@ public class AicListSearchIndexesCommand implements Command {
         .map(
             i ->
                 IndexEntryMapper.toIndexEntry(
-                    i.indexDefinition, i.customerDef, i.indexStatsPerServer, i.numDocs))
+                    i.indexEntry, i.customerDef, i.indexStatsPerServer, i.numDocs))
         .map(ListSearchIndexesResponseDefinition.IndexEntry::toBson)
         .toList();
   }
@@ -276,7 +263,7 @@ public class AicListSearchIndexesCommand implements Command {
   }
 
   private record IndexAndStats(
-      IndexDefinition indexDefinition,
+      IndexEntry indexEntry,
       BsonDocument customerDef,
       Map<String, IndexStatsEntry> indexStatsPerServer,
       Optional<Long> numDocs) {}
