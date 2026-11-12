@@ -1261,22 +1261,20 @@ public class MaterializedViewManager implements ReplicationManager {
   }
 
   /**
-   * Calls {@link MaterializedViewGenerator#becomeLeader()}, logging and swallowing any failure
-   * (e.g. the generator's tenure indexer rejecting an invalid lease) instead of letting it
-   * propagate to the caller.
+   * Activates static leadership or schedules dynamic reacquisition before replication starts.
+   * Cached ownership from add() must not let a new generator inherit its predecessor's token.
    *
-   * <p>Also releases leadership on failure: {@code becomeLeader()} never sets the generator's
-   * {@code isLeader} flag when it throws, but the lease manager can still show this generation as
-   * leader-owned (e.g. {@code add()} already added it before this call). Without releasing here,
-   * the generation would be stuck marked as owned-but-not-actually-leading forever, since
-   * refreshStatus() only attempts acquisition for generations the lease manager reports as
-   * acquirable. {@code releaseLeadership()} is a no-op for {@link StaticLeaderLeaseManager}, so
-   * this is safe to call from either lease manager.
+   * <p>Releases local leadership on synchronous activation or scheduling failure so election can
+   * retry. Deferred acquisition failures are handled by the generator's initialization task.
    */
   private void becomeLeaderSafely(
       MaterializedViewGenerator generator, MaterializedViewGenerationId generationId) {
     try {
-      generator.becomeLeader();
+      if (this.leaseManager instanceof StaticLeaderLeaseManager) {
+        generator.becomeLeader();
+      } else {
+        generator.becomeLeaderAfterReacquiringLease();
+      }
     } catch (Throwable becomeLeaderFailure) {
       LOG.atWarn()
           .addKeyValue("generationId", generationId)

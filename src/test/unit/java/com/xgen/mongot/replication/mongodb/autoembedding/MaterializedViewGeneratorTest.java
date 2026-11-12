@@ -18,10 +18,14 @@ import static org.mockito.Mockito.when;
 import com.mongodb.MongoException;
 import com.xgen.mongot.cursor.MongotCursorManager;
 import com.xgen.mongot.embedding.exceptions.MaterializedViewNonTransientException;
+import com.xgen.mongot.embedding.mongodb.leasing.LeaseManager;
 import com.xgen.mongot.featureflag.Feature;
 import com.xgen.mongot.featureflag.FeatureFlags;
+import com.xgen.mongot.index.EncodedUserData;
 import com.xgen.mongot.index.autoembedding.InitializedMaterializedViewIndex;
 import com.xgen.mongot.index.autoembedding.MaterializedViewIndexGeneration;
+import com.xgen.mongot.index.mongodb.MaterializedViewWriter;
+import com.xgen.mongot.index.status.IndexStatus;
 import com.xgen.mongot.replication.mongodb.IndexManager;
 import com.xgen.mongot.replication.mongodb.common.AutoEmbeddingMaterializedViewConfig;
 import com.xgen.mongot.replication.mongodb.common.DocumentIndexer;
@@ -35,7 +39,12 @@ import com.xgen.mongot.util.concurrent.NamedExecutorService;
 import com.xgen.mongot.util.mongodb.Errors;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
+import java.util.ArrayDeque;
+import java.util.Optional;
+import java.util.Queue;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import org.bson.types.ObjectId;
 import org.junit.After;
@@ -92,6 +101,147 @@ public class MaterializedViewGeneratorTest {
     when(featureFlags.isEnabled(Feature.RETRY_THROTTLED_GETMORE_ON_SAME_CURSOR))
         .thenReturn(enabled);
     return featureFlags;
+  }
+
+  @Test
+  public void becomeLeaderAfterReacquiringLease_defersIoAndReplicationUntilInitialization()
+      throws Exception {
+    DeferredGenerator fixture = createDeferredGenerator();
+    LeaseManager.OwnedTenure grant = new LeaseManager.OwnedTenure(8L, 8L);
+    when(fixture
+            .leaseManager()
+            .tryReacquireOwnedTenure(fixture.generator().getIndexGeneration().getGenerationId()))
+        .thenReturn(Optional.of(grant));
+
+    fixture.generator().becomeLeaderAfterReacquiringLease();
+
+    assertFalse(fixture.replicationStarted().get());
+    verify(fixture.leaseManager(), never())
+        .tryReacquireOwnedTenure(org.mockito.ArgumentMatchers.any());
+    fixture.tasks().remove().run();
+    assertTrue(fixture.replicationStarted().get());
+    fixture.indexer().commit();
+    verify(fixture.writer()).commit(EncodedUserData.EMPTY, grant.leaseVersion(), grant.epoch());
+  }
+
+  @Test
+  public void becomeLeaderAfterReacquiringLease_failure_staysFollowerWithoutStartingReplication() {
+    DeferredGenerator fixture = createDeferredGenerator();
+    when(fixture.leaseManager().tryReacquireOwnedTenure(org.mockito.ArgumentMatchers.any()))
+        .thenReturn(Optional.empty());
+
+    fixture.generator().becomeLeaderAfterReacquiringLease();
+    fixture.tasks().remove().run();
+
+    assertFalse(fixture.generator().isLeader());
+    assertFalse(fixture.replicationStarted().get());
+    verify(fixture.leaseManager())
+        .releaseLeadership(fixture.generator().getIndexGeneration().getGenerationId());
+    assertEquals(IndexManager.State.INITIALIZING, fixture.generator().getState());
+  }
+
+  @Test
+  public void becomeLeaderAfterReacquiringLease_shutdownBeforeInitialization_doesNotAcquire() {
+    DeferredGenerator fixture = createDeferredGenerator();
+    fixture.generator().becomeLeaderAfterReacquiringLease();
+
+    fixture.generator().shutdown();
+    fixture.tasks().remove().run();
+
+    assertFalse(fixture.replicationStarted().get());
+    verify(fixture.leaseManager(), never())
+        .tryReacquireOwnedTenure(org.mockito.ArgumentMatchers.any());
+  }
+
+  @Test
+  public void becomeLeaderAfterReacquiringLease_shutdownDuringIo_doesNotBlockOrStartReplication()
+      throws Exception {
+    DeferredGenerator fixture = createDeferredGenerator();
+    CountDownLatch acquisitionStarted = new CountDownLatch(1);
+    CountDownLatch finishAcquisition = new CountDownLatch(1);
+    when(fixture.leaseManager().tryReacquireOwnedTenure(org.mockito.ArgumentMatchers.any()))
+        .thenAnswer(
+            invocation -> {
+              assertFalse(Thread.holdsLock(fixture.generator()));
+              assertFalse(Thread.holdsLock(fixture.indexer()));
+              acquisitionStarted.countDown();
+              assertTrue(finishAcquisition.await(5, TimeUnit.SECONDS));
+              return Optional.of(new LeaseManager.OwnedTenure(8L, 8L));
+            });
+    fixture.generator().becomeLeaderAfterReacquiringLease();
+    CompletableFuture<Void> initialization = CompletableFuture.runAsync(fixture.tasks().remove());
+
+    try {
+      assertTrue(acquisitionStarted.await(5, TimeUnit.SECONDS));
+      CompletableFuture<Void> shutdown =
+          CompletableFuture.supplyAsync(
+                  () -> {
+                    assertEquals(IndexManager.State.INITIALIZING, fixture.generator().getState());
+                    assertTrue(fixture.generator().isLeader());
+                    return fixture.generator().shutdown();
+                  })
+              .get(5, TimeUnit.SECONDS);
+      assertFalse(shutdown.isDone());
+    } finally {
+      finishAcquisition.countDown();
+      initialization.get(5, TimeUnit.SECONDS);
+    }
+    fixture.tasks().remove().run();
+
+    assertFalse(fixture.replicationStarted().get());
+    assertFalse(fixture.generator().isLeader());
+    verify(fixture.leaseManager(), never())
+        .releaseLeadership(fixture.generator().getIndexGeneration().getGenerationId());
+    assertThrows(MaterializedViewNonTransientException.class, fixture.indexer()::commit);
+  }
+
+  private record DeferredGenerator(
+      MaterializedViewGenerator generator,
+      TenureFencedMaterializedViewDocumentIndexer indexer,
+      LeaseManager leaseManager,
+      MaterializedViewWriter writer,
+      Queue<Runnable> tasks,
+      AtomicBoolean replicationStarted) {}
+
+  private DeferredGenerator createDeferredGenerator() {
+    MaterializedViewIndexGeneration generation =
+        mockMatViewIndexGeneration(mockMatViewDefinitionGeneration(new ObjectId()));
+    InitializedMaterializedViewIndex index = generation.getIndex();
+    when(index.getGenerationId()).thenReturn(generation.getGenerationId());
+    MaterializedViewWriter writer = mock(MaterializedViewWriter.class);
+    when(index.getWriter()).thenReturn(writer);
+    when(writer.getCommitUserData()).thenReturn(EncodedUserData.EMPTY);
+    LeaseManager leaseManager = mock(LeaseManager.class);
+    TenureFencedMaterializedViewDocumentIndexer indexer =
+        new TenureFencedMaterializedViewDocumentIndexer(
+            index, leaseManager, generation.getGenerationId());
+    Queue<Runnable> tasks = new ArrayDeque<>();
+    AtomicBoolean replicationStarted = new AtomicBoolean();
+    MaterializedViewGenerator generator =
+        new MaterializedViewGenerator(
+            tasks::add,
+            mock(MongotCursorManager.class),
+            mock(InitialSyncQueue.class),
+            mock(SteadyStateManager.class),
+            generation,
+            index,
+            indexer,
+            mock(PeriodicIndexCommitter.class),
+            new com.xgen.mongot.metrics.MetricsFactory(
+                "materializedViewGenerator", new SimpleMeterRegistry()),
+            mock(FeatureFlags.class),
+            Duration.ofSeconds(30),
+            Duration.ofSeconds(30),
+            Duration.ofSeconds(1),
+            false,
+            () -> {}) {
+          @Override
+          protected synchronized void enqueueInitialSync(IndexStatus status) {
+            replicationStarted.set(true);
+          }
+        };
+    return new DeferredGenerator(
+        generator, indexer, leaseManager, writer, tasks, replicationStarted);
   }
 
   @Test

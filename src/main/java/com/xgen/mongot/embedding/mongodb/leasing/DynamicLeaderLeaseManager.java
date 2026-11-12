@@ -2241,6 +2241,68 @@ public class DynamicLeaderLeaseManager implements LeaseManager {
   }
 
   @Override
+  public Optional<OwnedTenure> tryReacquireOwnedTenure(MaterializedViewGenerationId generationId) {
+    try {
+      if (isInLeaseAcquisitionBlackout()) {
+        return Optional.empty();
+      }
+      if (!this.leaseStoreCircuitBreaker.allowAttempt()) {
+        this.acquisitionSuppressedCounter.increment();
+        return Optional.empty();
+      }
+      String leaseKey = getLeaseKey(generationId);
+      Lease currentLease = this.leases.get(leaseKey);
+      String versionKey = this.matViewGenerationIdToDefinitionVersion.get(generationId);
+      if (currentLease == null
+          || versionKey == null
+          || !this.hostname.equals(currentLease.leaseOwner())
+          || Instant.now().isAfter(currentLease.leaseExpiration())) {
+        return Optional.empty();
+      }
+      Lease newLease =
+          currentLease.withNewTenure(this.hostname).withRecordedIndexDefinitionVersion(versionKey);
+      // A fresh grant requires a strict CAS. The ordinary acquisition's N+1 retry arm can
+      // mistake another same-host acquisition for this attempt and hand both the same token.
+      Bson filter =
+          Filters.and(
+              Filters.eq("_id", leaseKey),
+              Filters.eq(Lease.Fields.LEASE_OWNER.getName(), this.hostname),
+              Filters.eq(Lease.Fields.LEASE_VERSION.getName(), currentLease.leaseVersion()),
+              Filters.or(
+                  Filters.eq(Lease.Fields.EPOCH.getName(), currentLease.epoch()),
+                  Filters.exists(Lease.Fields.EPOCH.getName(), false)));
+      var result =
+          this.operationExecutor.execute(
+              "reacquireOwnedTenure",
+              () ->
+                  this.getCollection(getDatabaseForLease(leaseKey))
+                      .replaceOne(filter, newLease.toBson()));
+      this.leaseStoreCircuitBreaker.recordStoreReachable();
+      if (result.getMatchedCount() == 0) {
+        refreshLeaseFromDatabase(generationId);
+        return Optional.empty();
+      }
+      this.leases.put(leaseKey, newLease);
+      this.localRoles.setLeader(generationId);
+      LOG.atInfo()
+          .addKeyValue("generationId", generationId)
+          .addKeyValue("leaseVersion", newLease.leaseVersion())
+          .addKeyValue("epoch", newLease.epoch())
+          .log("Reacquired owned lease before generator initialization");
+      return Optional.of(new OwnedTenure(newLease.leaseVersion(), newLease.epoch()));
+    } catch (Exception e) {
+      if (isStallClassFailure(e)) {
+        this.leaseStoreCircuitBreaker.recordStallFailure();
+      }
+      LOG.atWarn()
+          .addKeyValue("generationId", generationId)
+          .setCause(e)
+          .log("Failed to reacquire owned lease before generator initialization");
+      return Optional.empty();
+    }
+  }
+
+  @Override
   public Optional<BsonTimestamp> getSteadyAsOfOplogPosition(
       MaterializedViewGenerationId generationId) {
     try {
@@ -2772,8 +2834,7 @@ public class DynamicLeaderLeaseManager implements LeaseManager {
           return false;
         }
       } else {
-        // Flag off: master's renewal, byte for byte. Whole-document replaceOne fenced on the owned
-        // lease's version.
+        // Flag off: whole-document replaceOne fenced on the owned lease's version and epoch.
         Lease renewedLease = currentLease.withRenewedOwnership();
         var filter =
             createUpdateFilterForOwnedLease(
@@ -2796,10 +2857,19 @@ public class DynamicLeaderLeaseManager implements LeaseManager {
           this.leases.put(leaseKey, renewedLease);
           return true;
         } else {
+          Lease refreshed = refreshLeaseFromDatabase(leaseKey);
+          // A deferred same-host re-grant can win while this renewal is in flight. Its new
+          // epoch correctly rejects our stale replacement, but leadership is still valid.
+          if (refreshed != null
+              && this.hostname.equals(refreshed.leaseOwner())
+              && refreshed.epoch() > currentLease.epoch()
+              && refreshed.leaseVersion() > currentLease.leaseVersion()
+              && Instant.now().isBefore(refreshed.leaseExpiration())) {
+            return true;
+          }
           // Lease was taken by another instance - lost leadership.
           LOG.warn(
               "Lease renewal failed for {} - lease was updated by another instance", generationId);
-          refreshLeaseFromDatabase(leaseKey);
           becomeFollower(generationId);
           return false;
         }

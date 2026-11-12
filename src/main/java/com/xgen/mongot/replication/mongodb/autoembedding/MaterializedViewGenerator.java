@@ -233,10 +233,16 @@ public class MaterializedViewGenerator extends ReplicationIndexManager {
    * initialization fails, the index is failed with INITIALIZATION_FAILED reason.
    */
   public synchronized void becomeLeader() {
-    if (this.isLeader) {
+    becomeLeader(false);
+  }
+
+  private synchronized void becomeLeader(boolean reacquireLease) {
+    if (this.isLeader || this.shutdownFuture != null) {
       return;
     }
-    this.tenureIndexer.ifPresent(TenureFencedMaterializedViewDocumentIndexer::beginTenure);
+    if (!reacquireLease) {
+      this.tenureIndexer.ifPresent(TenureFencedMaterializedViewDocumentIndexer::beginTenure);
+    }
     this.logger.info("Transitioning to leader mode, starting replication loop");
     this.isLeader = true;
     this.matViewIndex.setLeaderMode(true);
@@ -247,7 +253,7 @@ public class MaterializedViewGenerator extends ReplicationIndexManager {
     // When this new generator later acquires leadership, becomeLeader() is called on a fresh
     // generator in the initial follower state, so no special handling is needed here.
     this.initFuture =
-        CompletableFuture.runAsync(this::initReplication, this.lifecycleExecutor)
+        CompletableFuture.runAsync(() -> initReplication(reacquireLease), this.lifecycleExecutor)
             .handleAsync(
                 (ignored, throwable) -> {
                   if (throwable != null) {
@@ -264,13 +270,44 @@ public class MaterializedViewGenerator extends ReplicationIndexManager {
                 this.lifecycleExecutor);
   }
 
+  /**
+   * Schedules a fresh grant before replication starts when activation came from cached ownership.
+   * Does not perform lease-store I/O on the caller's thread.
+   */
+  synchronized void becomeLeaderAfterReacquiringLease() {
+    becomeLeader(true);
+  }
+
   /** Initializes the replication loop. Called by becomeLeader() to start replication. */
-  private synchronized void initReplication() {
-    super.init();
-    // init() may transition to a terminal state (stale index → SHUT_DOWN, exceededIndex →
-    // FAILED_EXCEEDED); a terminal generator cannot act as leader.
-    if (MaterializedViewManager.TERMINAL_STATES.contains(this.getState())) {
-      clearLeaderState();
+  private void initReplication(boolean reacquireLease) {
+    synchronized (this) {
+      if (this.shutdownFuture != null) {
+        return;
+      }
+    }
+    // Lease retries must not block shutdown or manager callers waiting on this monitor.
+    var tenureInitializer =
+        this.tenureIndexer.flatMap(
+            indexer -> reacquireLease ? indexer.tryReacquireOwnedTenure() : Optional.empty());
+    synchronized (this) {
+      if (this.shutdownFuture != null) {
+        // The shutdown caller manages the role; a same-generation successor may now hold it.
+        return;
+      }
+      if (reacquireLease && this.tenureIndexer.isPresent()) {
+        if (tenureInitializer.isEmpty()) {
+          this.tenureIndexer.get().releaseLeadership();
+          clearLeaderState();
+          return;
+        }
+        tenureInitializer.get().run();
+      }
+      super.init();
+      // init() may transition to a terminal state (stale index → SHUT_DOWN, exceededIndex →
+      // FAILED_EXCEEDED); a terminal generator cannot act as leader.
+      if (MaterializedViewManager.TERMINAL_STATES.contains(this.getState())) {
+        clearLeaderState();
+      }
     }
   }
 

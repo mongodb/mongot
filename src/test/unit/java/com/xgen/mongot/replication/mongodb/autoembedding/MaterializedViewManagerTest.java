@@ -2172,7 +2172,7 @@ public class MaterializedViewManagerTest {
 
     MaterializedViewGenerator shutDownGenerator = mocks.mockMaterializedViewGenerator(gen);
     mocks.addIndexForReplication(gen);
-    verify(shutDownGenerator).becomeLeader();
+    verify(shutDownGenerator).becomeLeaderAfterReacquiringLease();
 
     ownsLease.set(false);
     doReturn(IndexManager.State.SHUT_DOWN).when(shutDownGenerator).getState();
@@ -2190,7 +2190,7 @@ public class MaterializedViewManagerTest {
         Mockito.inOrder(shutDownGenerator, mocks.materializedViewGeneratorFactory);
     replacementOrder.verify(shutDownGenerator).clearLeaderState();
     replacementOrder.verify(mocks.materializedViewGeneratorFactory).create(gen);
-    verify(replacement, never()).becomeLeader();
+    verify(replacement, never()).becomeLeaderAfterReacquiringLease();
     verify(mocks.leaseManager, never()).tryAcquireLeadership(generationId);
 
     when(mocks.leaseManager.pollFollowerStatuses())
@@ -3663,7 +3663,7 @@ public class MaterializedViewManagerTest {
     mocks.addIndexForReplication(matViewIndexGen);
 
     // Generator was activated as leader during addIndexForReplication.
-    verify(generator).becomeLeader();
+    verify(generator).becomeLeaderAfterReacquiringLease();
     assertTrue(generator.isLeader());
 
     MaterializedViewGenerationId matViewGenId = matViewIndexGen.getGenerationId();
@@ -3697,7 +3697,7 @@ public class MaterializedViewManagerTest {
     MaterializedViewGenerator generator = mocks.mockMaterializedViewGenerator(matViewIndexGen);
     mocks.addIndexForReplication(matViewIndexGen);
 
-    verify(generator).becomeLeader();
+    verify(generator).becomeLeaderAfterReacquiringLease();
     assertTrue(generator.isLeader());
 
     MaterializedViewGenerationId matViewGenId = matViewIndexGen.getGenerationId();
@@ -3739,7 +3739,7 @@ public class MaterializedViewManagerTest {
     MaterializedViewGenerator generator = mocks.mockMaterializedViewGenerator(matViewIndexGen);
     mocks.addIndexForReplication(matViewIndexGen);
 
-    verify(generator).becomeLeader();
+    verify(generator).becomeLeaderAfterReacquiringLease();
     assertTrue(generator.isLeader());
 
     MaterializedViewGenerationId matViewGenId = matViewIndexGen.getGenerationId();
@@ -3783,7 +3783,7 @@ public class MaterializedViewManagerTest {
         mockMatViewIndexGeneration(MOCK_INDEX_DEFINITION_GENERATION);
     MaterializedViewGenerator leader = mocks.mockMaterializedViewGenerator(matViewIndexGen);
     mocks.addIndexForReplication(matViewIndexGen);
-    verify(leader).becomeLeader();
+    verify(leader).becomeLeaderAfterReacquiringLease();
     MaterializedViewGenerationId matViewGenId = matViewIndexGen.getGenerationId();
 
     // The demoted leader shuts down cleanly; the replacement build fails on this attempt and
@@ -3848,7 +3848,7 @@ public class MaterializedViewManagerTest {
     MaterializedViewGenerator generator = mocks.mockMaterializedViewGenerator(matViewIndexGen);
     mocks.addIndexForReplication(matViewIndexGen);
 
-    verify(generator).becomeLeader();
+    verify(generator).becomeLeaderAfterReacquiringLease();
 
     MaterializedViewGenerationId matViewGenId = matViewIndexGen.getGenerationId();
 
@@ -4021,7 +4021,7 @@ public class MaterializedViewManagerTest {
     MaterializedViewGenerator generator = mocks.mockMaterializedViewGenerator(matViewIndexGen);
     mocks.addIndexForReplication(matViewIndexGen);
 
-    verify(generator).becomeLeader();
+    verify(generator).becomeLeaderAfterReacquiringLease();
     assertTrue(generator.isLeader());
 
     MaterializedViewGenerationId matViewGenId = matViewIndexGen.getGenerationId();
@@ -4156,7 +4156,7 @@ public class MaterializedViewManagerTest {
     MaterializedViewGenerator generator = mocks.mockMaterializedViewGenerator(matViewIndexGen);
     mocks.addIndexForReplication(matViewIndexGen);
 
-    verify(generator).becomeLeader();
+    verify(generator).becomeLeaderAfterReacquiringLease();
     assertTrue(generator.isLeader());
 
     MaterializedViewGenerationId matViewGenId = matViewIndexGen.getGenerationId();
@@ -4255,7 +4255,7 @@ public class MaterializedViewManagerTest {
     MaterializedViewGenerator oldGenerator = mocks.mockMaterializedViewGenerator(matViewIndexGen);
     mocks.addIndexForReplication(matViewIndexGen);
 
-    verify(oldGenerator).becomeLeader();
+    verify(oldGenerator).becomeLeaderAfterReacquiringLease();
     assertTrue(oldGenerator.isLeader());
     MaterializedViewGenerationId matViewGenId = matViewIndexGen.getGenerationId();
     UUID matViewUuid = mocks.manager.getCollectionUuid(matViewGenId);
@@ -4345,7 +4345,7 @@ public class MaterializedViewManagerTest {
     MaterializedViewGenerator generator = mocks.mockMaterializedViewGenerator(matViewIndexGen);
     mocks.addIndexForReplication(matViewIndexGen);
 
-    verify(generator).becomeLeader();
+    verify(generator).becomeLeaderAfterReacquiringLease();
     assertTrue(generator.isLeader());
     MaterializedViewGenerationId matViewGenId = matViewIndexGen.getGenerationId();
 
@@ -4597,7 +4597,7 @@ public class MaterializedViewManagerTest {
     assertFalse(
         "pendingShutdowns should be cleared",
         mocks.manager.pendingShutdowns.containsKey(matViewGenId));
-    verify(generator).becomeLeader();
+    verify(generator).becomeLeaderAfterReacquiringLease();
   }
 
   @Test
@@ -4622,7 +4622,7 @@ public class MaterializedViewManagerTest {
     doReturn(false).when(generator).isLeader();
     doThrow(new RuntimeException("beginTenure rejected an invalid lease"))
         .when(generator)
-        .becomeLeader();
+        .becomeLeaderAfterReacquiringLease();
 
     when(mocks.leaseManager.pollFollowerStatuses())
         .thenReturn(LeaseManager.FollowerPollResult.EMPTY);
@@ -4662,7 +4662,7 @@ public class MaterializedViewManagerTest {
     assertTrue(
         "pendingShutdowns should be retained",
         mocks.manager.pendingShutdowns.containsKey(matViewGenId));
-    verify(generator, never()).becomeLeader();
+    verify(generator, never()).becomeLeaderAfterReacquiringLease();
   }
 
   @Test
@@ -4686,8 +4686,8 @@ public class MaterializedViewManagerTest {
 
     // becomeLeader should NOT be called on either generator by replaceGenerator.
     // It should only be called later by refreshStatus.
-    verify(gen1, never()).becomeLeader();
-    verify(gen2, never()).becomeLeader();
+    verify(gen1, never()).becomeLeaderAfterReacquiringLease();
+    verify(gen2, never()).becomeLeaderAfterReacquiringLease();
     // pendingShutdowns should be populated.
     assertTrue(mocks.manager.pendingShutdowns.containsKey(matViewGenId));
   }
@@ -4711,7 +4711,7 @@ public class MaterializedViewManagerTest {
     mocks.addIndexForReplicationWithAttempt(matViewIndexGen, 1);
 
     // gen2 should not be leader yet (deferred).
-    verify(gen2, never()).becomeLeader();
+    verify(gen2, never()).becomeLeaderAfterReacquiringLease();
     assertTrue(mocks.manager.pendingShutdowns.containsKey(matViewGenId));
 
     // Simulate queue is clean.
@@ -4727,7 +4727,7 @@ public class MaterializedViewManagerTest {
     mocks.runnableCaptor.orElseThrow().getValue().run();
 
     assertFalse(mocks.manager.pendingShutdowns.containsKey(matViewGenId));
-    verify(gen2).becomeLeader();
+    verify(gen2).becomeLeaderAfterReacquiringLease();
   }
 
   @Test
@@ -4815,8 +4815,11 @@ public class MaterializedViewManagerTest {
     var matViewIndexGen2 = mockMatViewIndexGeneration(mockMatViewDefinitionGeneration(gen2Id, 1));
     MaterializedViewGenerator gen2 = mocks.mockMaterializedViewGenerator(matViewIndexGen2);
 
-    // Make gen2.becomeLeader() throw (simulating init failure in the thenRun callback).
-    doThrow(new RuntimeException("becomeLeader failed")).when(gen2).becomeLeader();
+    // Make gen2.becomeLeaderAfterReacquiringLease() throw (simulating init failure in the thenRun
+    // callback).
+    doThrow(new RuntimeException("becomeLeader failed"))
+        .when(gen2)
+        .becomeLeaderAfterReacquiringLease();
 
     // Simulate that we were leader for the old generation.
     when(mocks.leaseManager.isLeader(gen1Id)).thenReturn(true);
@@ -4859,7 +4862,7 @@ public class MaterializedViewManagerTest {
         "pendingShutdowns should be cleared after refreshStatus",
         mocks.manager.pendingShutdowns.containsKey(newGenId));
     // becomeLeader should have been called by refreshStatus's deferred activation.
-    verify(gen2).becomeLeader();
+    verify(gen2).becomeLeaderAfterReacquiringLease();
   }
 
   @Test
@@ -4888,7 +4891,7 @@ public class MaterializedViewManagerTest {
 
     verify(mocks.leaseManager).drop(gen1Id);
     verify(mocks.leaseManager).add(matViewIndexGen2, false);
-    verify(gen2, never()).becomeLeader();
+    verify(gen2, never()).becomeLeaderAfterReacquiringLease();
   }
 
   @Test
@@ -4943,8 +4946,8 @@ public class MaterializedViewManagerTest {
 
     // becomeLeader should NOT have been called on either generator because add() left the new
     // generation as a follower.
-    verify(gen1, never()).becomeLeader();
-    verify(gen2, never()).becomeLeader();
+    verify(gen1, never()).becomeLeaderAfterReacquiringLease();
+    verify(gen2, never()).becomeLeaderAfterReacquiringLease();
 
     // But lease tracking should still be updated.
     verify(mocks.leaseManager).drop(gen1Id);
@@ -5057,10 +5060,8 @@ public class MaterializedViewManagerTest {
   // ==================== Dynamic Leader Restart Tests ====================
 
   @Test
-  public void dynamicLeader_restartWithUnexpiredLease_activatesLeadershipImmediately() {
-    // Tests the code path in createNewGenerator() where we already own an unexpired lease
-    // after restart. The isLeader() check after add() should return true, and becomeLeader()
-    // should be called immediately on the generator.
+  public void dynamicLeader_restartWithUnexpiredLease_defersReacquisitionToReplication() {
+    // Cached ownership schedules initialization; the fresh grant is deferred to that executor.
     Mocks mocks = Mocks.createDynamicLeaderWithUnexpiredLease();
 
     // Add an index - this simulates restart where we already own the lease
@@ -5072,8 +5073,9 @@ public class MaterializedViewManagerTest {
 
     // Verify that leaseManager.add() was called
     verify(mocks.leaseManager).add(materializedViewIndexGeneration, false);
-    // Verify that becomeLeader() was called on the generator because we own the lease
-    verify(materializedViewGenerator).becomeLeader();
+    verify(materializedViewGenerator).becomeLeaderAfterReacquiringLease();
+    verify(mocks.leaseManager, never()).tryReacquireOwnedTenure(any());
+    verify(materializedViewGenerator, never()).becomeLeader();
   }
 
   @Test
@@ -5099,7 +5101,7 @@ public class MaterializedViewManagerTest {
     MaterializedViewGenerator oldGenerator =
         mocks.mockMaterializedViewGenerator(matViewIndexGeneration);
     mocks.addIndexForReplication(matViewIndexGeneration);
-    verify(oldGenerator).becomeLeader();
+    verify(oldGenerator).becomeLeaderAfterReacquiringLease();
 
     mocks.manager.shutdownReplication().get(5, TimeUnit.SECONDS);
 
@@ -5110,7 +5112,7 @@ public class MaterializedViewManagerTest {
     verify(mocks.leaseManager, times(2)).add(matViewIndexGeneration, false);
     verify(mocks.materializedViewGeneratorFactory, times(2)).create(matViewIndexGeneration);
     assertSame(restartedGenerator, mocks.manager.getMatViewGenerator(generationId).orElseThrow());
-    verify(restartedGenerator, never()).becomeLeader();
+    verify(restartedGenerator, never()).becomeLeaderAfterReacquiringLease();
     assertFalse(restartedGenerator.isLeader());
   }
 
@@ -7247,6 +7249,13 @@ public class MaterializedViewManagerTest {
               })
           .when(materializedViewGenerator)
           .becomeLeader();
+      doAnswer(
+              invocation -> {
+                doReturn(true).when(materializedViewGenerator).isLeader();
+                return null;
+              })
+          .when(materializedViewGenerator)
+          .becomeLeaderAfterReacquiringLease();
       when(this.materializedViewGeneratorFactory.create(eq(materializedViewIndexGeneration)))
           .thenReturn(materializedViewGenerator);
       return materializedViewGenerator;

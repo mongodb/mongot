@@ -72,16 +72,30 @@ final class TenureFencedMaterializedViewDocumentIndexer implements DocumentIndex
   // (tryAcquireLeadership() returning the value it just wrote, passed through
   // becomeLeader(token) into beginTenure(token)) instead of re-reading shared state here.
   synchronized void beginTenure() {
-    // The fencing token and the tenure identity from one tenure read; identical to the former
-    // getOwnedLeaseVersion() pin (CLOUDP-437680). The epoch is not used yet -- a follow-up
-    // anchors the checkpoint to it.
-    LeaseManager.OwnedTenure tenure = this.leaseManager.getOwnedTenure(this.generationId);
+    beginTenure(this.leaseManager.getOwnedTenure(this.generationId));
+  }
+
+  private synchronized void beginTenure(LeaseManager.OwnedTenure tenure) {
     if (!LeaseManager.isUsableLeaseVersion(tenure.leaseVersion())) {
       throw invalidTenure();
     }
     this.tenureLeaseVersion = tenure.leaseVersion();
     this.tenureEpoch = tenure.epoch();
     this.activeTenure = true;
+  }
+
+  /**
+   * Performs lease-store I/O without holding either monitor. Returns an action that pins this
+   * attempt's exact grant; the generator runs it under its monitor after checking shutdown.
+   */
+  Optional<Runnable> tryReacquireOwnedTenure() {
+    return this.leaseManager
+        .tryReacquireOwnedTenure(this.generationId)
+        .map(tenure -> () -> beginTenure(tenure));
+  }
+
+  void releaseLeadership() {
+    this.leaseManager.releaseLeadership(this.generationId);
   }
 
   synchronized void endTenure() {

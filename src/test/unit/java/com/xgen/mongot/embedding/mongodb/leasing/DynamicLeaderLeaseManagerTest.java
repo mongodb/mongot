@@ -535,6 +535,77 @@ public class DynamicLeaderLeaseManagerTest {
   }
 
   @Test
+  public void tryReacquireOwnedTenure_addFastPath_mintsIncreasingTokensWithoutChangingOwner() {
+    MaterializedViewIndexGeneration indexGeneration = createTestIndexGeneration();
+    MaterializedViewGenerationId generationId = indexGeneration.getGenerationId();
+    String leaseKey = getLeaseKeyFromCatalog(generationId);
+    Lease oldLease = createLease(generationId, HOSTNAME, Instant.now().plusSeconds(3600));
+    this.leaseManager.putLease(leaseKey, oldLease);
+    setupSuccessfulLeaseUpdate();
+
+    this.leaseManager.add(indexGeneration);
+    verify(this.mockCollection, never()).replaceOne(any(), any(BsonDocument.class));
+    verify(this.mockCollection, never()).find(any(Bson.class));
+    LeaseManager.OwnedTenure first =
+        this.leaseManager.tryReacquireOwnedTenure(generationId).orElseThrow();
+    LeaseManager.OwnedTenure second =
+        this.leaseManager.tryReacquireOwnedTenure(generationId).orElseThrow();
+
+    assertThat(first.leaseVersion()).isGreaterThan(oldLease.leaseVersion());
+    assertThat(first.epoch()).isGreaterThan(oldLease.epoch());
+    assertThat(second.leaseVersion()).isGreaterThan(first.leaseVersion());
+    assertThat(second.epoch()).isGreaterThan(first.epoch());
+    Lease current = this.leaseManager.getLeases().get(leaseKey);
+    assertThat(current.leaseOwner()).isEqualTo(HOSTNAME);
+    assertThat(current.commitInfo()).isEqualTo(oldLease.commitInfo());
+    assertThat(current.indexDefinitionVersionStatusMap())
+        .isEqualTo(oldLease.indexDefinitionVersionStatusMap());
+  }
+
+  @Test
+  public void tryReacquireOwnedTenure_casMiss_doesNotAcceptAnotherAttemptsGrant() {
+    MaterializedViewIndexGeneration indexGeneration = createTestIndexGeneration();
+    MaterializedViewGenerationId generationId = indexGeneration.getGenerationId();
+    String leaseKey = getLeaseKeyFromCatalog(generationId);
+    Lease oldLease = createLease(generationId, HOSTNAME, Instant.now().plusSeconds(3600));
+    this.leaseManager.putLease(leaseKey, oldLease);
+    this.leaseManager.add(indexGeneration);
+    setupFailedLeaseUpdate();
+    setupFindLeaseFromDatabase(oldLease.withNewTenure(HOSTNAME));
+
+    Optional<LeaseManager.OwnedTenure> grant =
+        this.leaseManager.tryReacquireOwnedTenure(generationId);
+
+    assertThat(grant).isEmpty();
+    ArgumentCaptor<Bson> filterCaptor = ArgumentCaptor.forClass(Bson.class);
+    verify(this.mockCollection).replaceOne(filterCaptor.capture(), any(BsonDocument.class));
+    BsonDocument filter =
+        filterCaptor
+            .getValue()
+            .toBsonDocument(BsonDocument.class, MongoClientSettings.getDefaultCodecRegistry());
+    assertThat(filter.getArray("$and").getValues())
+        .contains(new BsonDocument("leaseVersion", new BsonInt64(oldLease.leaseVersion())));
+    assertThat(filter.getArray("$and").getValues())
+        .contains(new BsonDocument("leaseOwner", new BsonString(HOSTNAME)));
+  }
+
+  @Test
+  public void tryReacquireOwnedTenure_leaseOwnedByAnotherHost_doesNotAttemptTakeover() {
+    MaterializedViewIndexGeneration indexGeneration = createTestIndexGeneration();
+    MaterializedViewGenerationId generationId = indexGeneration.getGenerationId();
+    this.leaseManager.putLease(
+        getLeaseKeyFromCatalog(generationId),
+        createLease(generationId, OTHER_HOSTNAME, Instant.now().minusSeconds(60)));
+    this.leaseManager.add(indexGeneration);
+
+    Optional<LeaseManager.OwnedTenure> grant =
+        this.leaseManager.tryReacquireOwnedTenure(generationId);
+
+    assertThat(grant).isEmpty();
+    verify(this.mockCollection, never()).replaceOne(any(), any(BsonDocument.class));
+  }
+
+  @Test
   public void tryAcquireLeadership_weOwnLease_reacquiresLeadership() {
     // Arrange
     MaterializedViewIndexGeneration indexGeneration = createTestIndexGeneration();
@@ -1809,6 +1880,61 @@ public class DynamicLeaderLeaseManagerTest {
     // Assert - should transition to follower
     assertThat(this.leaseManager.isLeader(generationId)).isFalse();
     assertThat(this.leaseManager.getFollowerGenerationIds()).contains(generationId);
+  }
+
+  @Test
+  public void heartbeat_flagOff_concurrentRegrant_keepsLeadership() {
+    MaterializedViewGenerationId generationId = acquireLeadership();
+    String leaseKey = getLeaseKeyFromCatalog(generationId);
+    putLeaseInRenewalWindow(generationId);
+    Lease previous = this.leaseManager.getLeases().get(leaseKey);
+    Lease reacquired = previous.withNewTenure(HOSTNAME);
+    setupFailedLeaseUpdate();
+    setupFindLeaseFromDatabase(reacquired);
+
+    this.leaseManager.heartbeat();
+
+    assertThat(this.leaseManager.isLeader(generationId)).isTrue();
+    assertThat(this.leaseManager.getLeases().get(leaseKey).toBson()).isEqualTo(reacquired.toBson());
+  }
+
+  @Test
+  public void heartbeat_flagOff_newerExpiredGrant_demotes() throws Exception {
+    MaterializedViewGenerationId generationId = acquireLeadership();
+    String leaseKey = getLeaseKeyFromCatalog(generationId);
+    putLeaseInRenewalWindow(generationId);
+    Lease reacquired = this.leaseManager.getLeases().get(leaseKey).withNewTenure(HOSTNAME);
+    BsonDocument expired = reacquired.toBson();
+    expired.put(
+        Lease.Fields.LEASE_EXPIRATION.getName(),
+        new BsonDateTime(Instant.now().minusSeconds(1).toEpochMilli()));
+    setupFailedLeaseUpdate();
+    setupFindLeaseFromDatabase(Lease.fromBson(expired));
+
+    this.leaseManager.heartbeat();
+
+    assertThat(this.leaseManager.isLeader(generationId)).isFalse();
+  }
+
+  @Test
+  public void tryReacquireOwnedTenure_flagOff_renewalWins_rejectsStaleSnapshot() {
+    MaterializedViewGenerationId generationId = acquireLeadership();
+    String leaseKey = getLeaseKeyFromCatalog(generationId);
+    putLeaseInRenewalWindow(generationId);
+    Lease previous = this.leaseManager.getLeases().get(leaseKey);
+    this.leaseManager.heartbeat();
+    Lease renewed = this.leaseManager.getLeases().get(leaseKey);
+    assertThat(renewed.leaseVersion()).isGreaterThan(previous.leaseVersion());
+    assertThat(renewed.epoch()).isEqualTo(previous.epoch());
+    this.leaseManager.putLease(leaseKey, previous);
+    setupFailedLeaseUpdate();
+    setupFindLeaseFromDatabase(renewed);
+
+    Optional<LeaseManager.OwnedTenure> grant =
+        this.leaseManager.tryReacquireOwnedTenure(generationId);
+
+    assertThat(grant).isEmpty();
+    assertThat(this.leaseManager.getLeases().get(leaseKey).toBson()).isEqualTo(renewed.toBson());
   }
 
   // ==================== Checkpoint Failure Counters ====================

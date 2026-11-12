@@ -430,6 +430,15 @@ public interface LeaseManager {
   }
 
   /**
+   * Mints a fresh tenure on an already owned lease before a new generator starts replication.
+   * Returns the grant written by this attempt, rather than a later cached tenure. The caller must
+   * release local leadership on failure. Static leaders do not need reacquisition.
+   */
+  default Optional<OwnedTenure> tryReacquireOwnedTenure(MaterializedViewGenerationId generationId) {
+    return Optional.empty();
+  }
+
+  /**
    * Releases leadership for the given generation, transitioning it to follower state. Used by
    * MaterializedViewManager to release zombie leases (generator dead but lease still held).
    *

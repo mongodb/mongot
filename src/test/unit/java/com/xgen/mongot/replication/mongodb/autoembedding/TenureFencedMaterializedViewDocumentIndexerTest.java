@@ -20,6 +20,7 @@ import com.xgen.mongot.index.version.MaterializedViewGenerationId;
 import com.xgen.mongot.replication.mongodb.common.IndexCommitUserData;
 import com.xgen.testing.mongot.index.definition.SearchIndexDefinitionBuilder;
 import java.io.IOException;
+import java.util.Optional;
 import java.util.concurrent.atomic.AtomicReference;
 import org.junit.Test;
 
@@ -39,6 +40,42 @@ public class TenureFencedMaterializedViewDocumentIndexerTest {
     when(this.index.getGenerationId()).thenReturn(this.generationId);
     return new TenureFencedMaterializedViewDocumentIndexer(
         this.index, this.leaseManager, this.generationId);
+  }
+
+  @Test
+  public void tryReacquireOwnedTenure_initializer_pinsTheReturnedGrantInsteadOfTheCache()
+      throws Exception {
+    when(this.leaseManager.tryReacquireOwnedTenure(this.generationId))
+        .thenReturn(Optional.of(new LeaseManager.OwnedTenure(8L, 8L)));
+    when(this.leaseManager.getOwnedTenure(this.generationId))
+        .thenReturn(new LeaseManager.OwnedTenure(9L, 9L));
+    TenureFencedMaterializedViewDocumentIndexer indexer = createIndexer();
+
+    Runnable initializeTenure = indexer.tryReacquireOwnedTenure().orElseThrow();
+    assertThrows(MaterializedViewNonTransientException.class, indexer::commit);
+    initializeTenure.run();
+    indexer.commit();
+    indexer.commit();
+
+    verify(this.materializedViewWriter, times(2)).commit(EncodedUserData.EMPTY, 8L, 8L);
+    verify(this.leaseManager, never()).getOwnedTenure(this.generationId);
+  }
+
+  @Test
+  public void tryReacquireOwnedTenure_invalidGrant_rejectsWrites() throws Exception {
+    when(this.leaseManager.tryReacquireOwnedTenure(this.generationId))
+        .thenReturn(Optional.of(new LeaseManager.OwnedTenure(0L, 0L)));
+    TenureFencedMaterializedViewDocumentIndexer indexer = createIndexer();
+
+    assertThrows(
+        MaterializedViewNonTransientException.class,
+        () -> indexer.tryReacquireOwnedTenure().orElseThrow().run());
+
+    assertThrows(MaterializedViewNonTransientException.class, indexer::commit);
+    assertThrows(
+        MaterializedViewNonTransientException.class,
+        () -> indexer.indexDocumentEvent(mock(DocumentEvent.class)));
+    verify(this.materializedViewWriter, never()).updateIndex(org.mockito.ArgumentMatchers.any());
   }
 
   @Test
