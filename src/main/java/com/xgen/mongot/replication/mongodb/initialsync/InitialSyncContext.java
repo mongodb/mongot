@@ -43,6 +43,7 @@ public class InitialSyncContext {
   private final int parallelScanMaxConcurrentBatches;
   private final boolean removeMatchCollectionUuid;
   private final Gate initialSyncGate;
+  private final InitialSyncPauseState initialSyncPauseState;
   private final Optional<AutoEmbeddingMaterializedViewConfig> autoEmbeddingMaterializedViewConfig;
   private final FeatureFlags featureFlags;
 
@@ -61,7 +62,8 @@ public class InitialSyncContext {
       int parallelScanMaxConcurrentBatches,
       Gate initialSyncGate,
       Optional<AutoEmbeddingMaterializedViewConfig> autoEmbeddingMaterializedViewConfig,
-      FeatureFlags featureFlags) {
+      FeatureFlags featureFlags,
+      InitialSyncPauseState initialSyncPauseState) {
 
     this.indexDefinitionGeneration = indexDefinitionGeneration;
     this.indexingWorkScheduler = indexingWorkScheduler;
@@ -79,6 +81,7 @@ public class InitialSyncContext {
     this.parallelScanMaxConcurrentBatches = parallelScanMaxConcurrentBatches;
     this.removeMatchCollectionUuid = removeMatchCollectionUuid;
     this.initialSyncGate = initialSyncGate;
+    this.initialSyncPauseState = initialSyncPauseState;
     this.autoEmbeddingMaterializedViewConfig = autoEmbeddingMaterializedViewConfig;
     this.featureFlags = featureFlags;
   }
@@ -108,7 +111,8 @@ public class InitialSyncContext {
         InitialSyncConfig.DEFAULT_PARALLEL_SCAN_MAX_CONCURRENT_BATCHES,
         initialSyncGate,
         Optional.empty(),
-        FeatureFlags.getDefault());
+        FeatureFlags.getDefault(),
+        new InitialSyncPauseState());
   }
 
   static InitialSyncContext create(
@@ -124,7 +128,8 @@ public class InitialSyncContext {
       int parallelScanMaxConcurrentBatches,
       Gate initialSyncGate,
       Optional<AutoEmbeddingMaterializedViewConfig> autoEmbeddingMaterializedViewConfig,
-      FeatureFlags featureFlags) {
+      FeatureFlags featureFlags,
+      InitialSyncPauseState initialSyncPauseState) {
 
     return new InitialSyncContext(
         indexDefinitionGeneration,
@@ -141,7 +146,8 @@ public class InitialSyncContext {
         parallelScanMaxConcurrentBatches,
         initialSyncGate,
         autoEmbeddingMaterializedViewConfig,
-        featureFlags);
+        featureFlags,
+        initialSyncPauseState);
   }
 
   public FeatureFlags getFeatureFlags() {
@@ -266,6 +272,12 @@ public class InitialSyncContext {
           InitialSyncException.createResumableTransient(
               new PauseInitialSyncException("Initial syncs are paused")));
     }
+    if (this.initialSyncPauseState.isPaused(getIndexId())) {
+      return CompletableFuture.failedFuture(
+          InitialSyncException.createResumableTransient(
+              new PauseInitialSyncException(
+                  "Initial sync for index " + getIndexId() + " is paused")));
+    }
     return this.indexingWorkScheduler.schedule(
         batch,
         priority,
@@ -338,6 +350,7 @@ public class InitialSyncContext {
         this.parallelScanMaxConcurrentBatches,
         this.initialSyncGate,
         this.autoEmbeddingMaterializedViewConfig,
-        this.featureFlags);
+        this.featureFlags,
+        this.initialSyncPauseState);
   }
 }

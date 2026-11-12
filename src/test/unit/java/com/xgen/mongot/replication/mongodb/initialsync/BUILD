@@ -9,6 +9,7 @@ java_test_suite(
         "BufferlessInitialSyncManagerTest.java",
         "CollationUtilsTest.java",
         "DefaultInitialSyncMongoClientTest.java",
+        "InitialSyncContextTest.java",
         "InitialSyncNamespaceChangeCheckTest.java",
         "InitialSyncPartitionPlanTest.java",
         "InitialSyncPartitionPlannerTest.java",

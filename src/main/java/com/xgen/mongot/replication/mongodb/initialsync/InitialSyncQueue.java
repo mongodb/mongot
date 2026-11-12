@@ -1052,7 +1052,8 @@ public class InitialSyncQueue {
                 InitialSyncQueue.this.initialSyncConfig.parallelScanMaxConcurrentBatches(),
                 InitialSyncQueue.this.initialSyncGate,
                 InitialSyncQueue.this.autoEmbeddingMaterializedViewConfig,
-                InitialSyncQueue.this.featureFlags);
+                InitialSyncQueue.this.featureFlags,
+                InitialSyncQueue.this.initialSyncPauseState);
 
         InitialSyncManager syncManager =
             this.initialSyncManagerFactory.create(
