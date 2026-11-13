@@ -151,7 +151,7 @@ public class MaterializeVectorSearchCommand implements Command {
               this.definition.viewName());
       VectorSearchCommand.validateIndexNamespace(query, appliedDefinition);
       Optional<VectorQueryEmbedder.EmbedRequestInfo> embedRequestInfo =
-          embedder.findEmbedRequestInfo(appliedDefinition, query);
+          embedder.findEmbedRequestInfoForMaterialize(appliedDefinition, query);
       Vector queryVector = embedder.resolveQueryVector(query, embedRequestInfo);
 
       this.metrics.outcome(Outcome.SUCCESS).increment();

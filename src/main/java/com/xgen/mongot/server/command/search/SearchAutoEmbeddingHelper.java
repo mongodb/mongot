@@ -239,8 +239,10 @@ final class SearchAutoEmbeddingHelper {
   /**
    * Resolves the auto-embed field declared at {@code path}, or empty when the path is not an
    * auto-embed field (for example a regular vector field in a composite auto-embedding index).
+   * Shared with {@link VectorQueryEmbedder}, which serves search definitions for the materialize
+   * path.
    */
-  private static Optional<SearchAutoEmbedFieldDefinition> resolveAutoEmbedField(
+  static Optional<SearchAutoEmbedFieldDefinition> resolveAutoEmbedField(
       SearchIndexDefinition searchDef, FieldPath path) {
     return searchDef.getAutoEmbedFields().get(path);
   }

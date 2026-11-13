@@ -1,5 +1,6 @@
 package com.xgen.mongot.server.command.search;
 
+import static com.xgen.mongot.index.definition.IndexDefinition.Type.SEARCH;
 import static com.xgen.mongot.index.definition.IndexDefinition.Type.VECTOR_SEARCH;
 import static com.xgen.mongot.index.definition.IndexDefinitionGeneration.Type.AUTO_EMBEDDING;
 
@@ -17,6 +18,8 @@ import com.xgen.mongot.index.IndexGeneration;
 import com.xgen.mongot.index.autoembedding.AutoEmbeddingIndexGeneration;
 import com.xgen.mongot.index.autoembedding.UnresolvedAutoEmbeddingIndex;
 import com.xgen.mongot.index.definition.IndexDefinition;
+import com.xgen.mongot.index.definition.SearchAutoEmbedFieldDefinition;
+import com.xgen.mongot.index.definition.SearchIndexDefinition;
 import com.xgen.mongot.index.definition.VectorAutoEmbedFieldDefinition;
 import com.xgen.mongot.index.definition.VectorAutoEmbedFieldSpecification;
 import com.xgen.mongot.index.definition.VectorFieldSpecification;
@@ -92,7 +95,6 @@ final class VectorQueryEmbedder {
       throws InvalidQueryException {
     try (var guard = Tracing.simpleSpanGuard("VectorQueryEmbedder.findEmbedRequestInfo")) {
       boolean isTextQuery = vectorSearchQuery.criteria().query().isPresent();
-      // TODO(CLOUDP-353553): Handle search index with autoEmbed field.
       if (regularIndexDefinition.getType() != VECTOR_SEARCH) {
         return Optional.empty();
       }
@@ -142,6 +144,65 @@ final class VectorQueryEmbedder {
           SearchAutoEmbeddingHelper.resolveQueryModel(indexModelName, queryModel);
       return Optional.of(new EmbedRequestInfo(Optional.of(resolvedModel), vectorIndexDef));
     }
+  }
+
+  /**
+   * Embed-request resolution for the materialize path, which serves both index families: a $search
+   * vectorSearch operator queries a search index whose auto-embed field carries the model and spec
+   * in the search mappings instead of vector field definitions. Scoped to materialize (the only
+   * caller whose downstream ({@link #resolveQueryVector}) handles search definitions); the
+   * per-shard {@code vectorSearch} path keeps vector-only resolution, so a search index there still
+   * produces the existing wrong-index user error.
+   */
+  Optional<EmbedRequestInfo> findEmbedRequestInfoForMaterialize(
+      IndexDefinition regularIndexDefinition, VectorSearchQuery vectorSearchQuery)
+      throws InvalidQueryException {
+    if (regularIndexDefinition.getType() == SEARCH) {
+      boolean isTextQuery = vectorSearchQuery.criteria().query().isPresent();
+      return findSearchEmbedRequestInfo(regularIndexDefinition, vectorSearchQuery, isTextQuery);
+    }
+    return findEmbedRequestInfo(regularIndexDefinition, vectorSearchQuery);
+  }
+
+  // The search-definition variant: resolves the auto-embedding search definition the same way the
+  // per-shard search path does (the raw definition from the catalog when the applied one is the
+  // materialized-view-derived index), then reads the auto-embed field at the queried path for the
+  // model and spec.
+  private Optional<EmbedRequestInfo> findSearchEmbedRequestInfo(
+      IndexDefinition regularIndexDefinition,
+      VectorSearchQuery vectorSearchQuery,
+      boolean isTextQuery)
+      throws InvalidQueryException {
+    Optional<IndexDefinition> autoEmbeddingDefinition =
+        SearchAutoEmbeddingHelper.resolveAutoEmbeddingDefinition(
+            this.indexCatalog,
+            this.database,
+            this.collectionUuid,
+            this.viewName,
+            vectorSearchQuery.index(),
+            regularIndexDefinition);
+    if (!(autoEmbeddingDefinition.orElse(null) instanceof SearchIndexDefinition searchDef)) {
+      return Optional.empty();
+    }
+    FieldPath fieldPath = vectorSearchQuery.criteria().path();
+    Optional<SearchAutoEmbedFieldDefinition> autoEmbed =
+        SearchAutoEmbeddingHelper.resolveAutoEmbedField(searchDef, fieldPath);
+    // queryVector: the definition is needed only to reconcile the vector dtype against an
+    // auto-embedded path; any other path carries no embedding request (regular field semantics).
+    if (!isTextQuery) {
+      return autoEmbed.map(field -> new EmbedRequestInfo(Optional.empty(), searchDef));
+    }
+    // Text query: the path must be auto-embedded. Same message as the per-shard search path, so
+    // the router's failure is the error the shards would have produced.
+    if (autoEmbed.isEmpty()) {
+      throw new InvalidQueryException(
+          "No auto-embedding model configured for field path '%s'".formatted(fieldPath));
+    }
+    String resolvedModel =
+        SearchAutoEmbeddingHelper.resolveQueryModel(
+            autoEmbed.get().modelName(),
+            vectorSearchQuery.criteria().query().flatMap(VectorSearchQueryInput::getModel));
+    return Optional.of(new EmbedRequestInfo(Optional.of(resolvedModel), searchDef));
   }
 
   // Produces the vector to search with. Exactly one of query/queryVector is present (enforced by
@@ -200,10 +261,7 @@ final class VectorQueryEmbedder {
       Optional<VectorAutoEmbedQuantization> autoEmbedQuantization =
           embedRequestInfo
               .filter(info -> info.sourceDefinition().isAutoEmbeddingIndex())
-              .flatMap(
-                  info ->
-                      findAutoEmbedQuantization(
-                          info.sourceDefinition().asVectorDefinition(), criteria.path()));
+              .flatMap(info -> findAutoEmbedQuantization(info.sourceDefinition(), criteria.path()));
       if (autoEmbedQuantization.isEmpty()) {
         return queryVector;
       }
@@ -270,8 +328,7 @@ final class VectorQueryEmbedder {
       // lookup, as opposed to the derived definition whose database is __mdb_internal_search.
       IndexDefinition sourceDefinition = embedRequestInfo.get().sourceDefinition();
       EmbeddingRequestContext context =
-          // TODO(CLOUDP-353553): Handle search index with autoEmbed field.
-          prepareEmbeddingRequestContext(vectorSearchQuery, sourceDefinition.asVectorDefinition());
+          prepareEmbeddingRequestContext(vectorSearchQuery, sourceDefinition);
       List<VectorOrError> results;
       try {
         results =
@@ -305,8 +362,13 @@ final class VectorQueryEmbedder {
 
   /** AutoEmbed quantization for the path; empty for non-autoEmbed fields (no reconciliation). */
   private static Optional<VectorAutoEmbedQuantization> findAutoEmbedQuantization(
-      VectorIndexDefinition sourceIndexDefinition, FieldPath path) {
+      IndexDefinition sourceIndexDefinition, FieldPath path) {
+    if (sourceIndexDefinition instanceof SearchIndexDefinition searchDef) {
+      return SearchAutoEmbeddingHelper.resolveAutoEmbedField(searchDef, path)
+          .map(field -> field.specification().autoEmbedQuantization());
+    }
     return sourceIndexDefinition
+        .asVectorDefinition()
         .getMappings()
         .getFieldDefinition(path)
         .filter(fieldDef -> fieldDef.getType() == VectorIndexFieldDefinition.Type.AUTO_EMBED)
@@ -315,12 +377,32 @@ final class VectorQueryEmbedder {
   }
 
   private EmbeddingRequestContext prepareEmbeddingRequestContext(
-      VectorSearchQuery vectorSearchQuery, VectorIndexDefinition sourceIndexDefinition)
+      VectorSearchQuery vectorSearchQuery, IndexDefinition sourceIndexDefinition)
       throws InvalidQueryException {
     // Get autoEmbed field definition to resolve numDimensions & providerOutputDataType
     FieldPath sourcePath = vectorSearchQuery.criteria().path();
+    if (sourceIndexDefinition instanceof SearchIndexDefinition searchDef) {
+      // Search auto-embed field: the specification carries dimensions and provider dtype
+      // directly.
+      SearchAutoEmbedFieldDefinition autoEmbed =
+          SearchAutoEmbeddingHelper.resolveAutoEmbedField(searchDef, sourcePath)
+              .orElseThrow(
+                  () ->
+                      new InvalidQueryException(
+                          ("Error when preparing embedding request context: path '%s' is not "
+                                  + "defined in Automated Embedding index")
+                              .formatted(sourcePath)));
+      VectorAutoEmbedFieldSpecification spec = autoEmbed.specification();
+      return new EmbeddingRequestContext(
+          searchDef.getDatabase(),
+          searchDef.getName(),
+          searchDef.getLastObservedCollectionName(),
+          spec.numDimensions(),
+          spec.autoEmbedQuantization());
+    }
+    VectorIndexDefinition vectorIndexDefinition = sourceIndexDefinition.asVectorDefinition();
     Optional<VectorAutoEmbedFieldDefinition> autoEmbedField =
-        sourceIndexDefinition
+        vectorIndexDefinition
             .getMappings()
             .getFieldDefinition(sourcePath)
             .filter(fieldDef -> fieldDef.getType() == VectorIndexFieldDefinition.Type.AUTO_EMBED)
@@ -337,7 +419,7 @@ final class VectorQueryEmbedder {
     }
     // Type-text index: provider dtype is always float.
     VectorFieldSpecification spec =
-        sourceIndexDefinition
+        vectorIndexDefinition
             .getMappings()
             .getFieldDefinition(sourcePath)
             .filter(VectorIndexFieldDefinition::isVectorField)
@@ -350,9 +432,9 @@ final class VectorQueryEmbedder {
                             .formatted(sourcePath)));
 
     return new EmbeddingRequestContext(
-        sourceIndexDefinition.getDatabase(),
-        sourceIndexDefinition.getName(),
-        sourceIndexDefinition.getLastObservedCollectionName(),
+        vectorIndexDefinition.getDatabase(),
+        vectorIndexDefinition.getName(),
+        vectorIndexDefinition.getLastObservedCollectionName(),
         spec.numDimensions(),
         VectorAutoEmbedQuantization.FLOAT // type:TEXT → always float32 provider output
         );
