@@ -95,6 +95,154 @@
           2.0
         ]
       }
+    },
+    {
+      "description": "auto-embedding-text",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "numCandidates": 10,
+        "query": "test query"
+      }
+    },
+    {
+      "description": "auto-embedding-text-with-model",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "numCandidates": 10,
+        "query": "test query",
+        "model": "voyage-4-lite"
+      }
+    },
+    {
+      "description": "auto-embedding-document",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "numCandidates": 10,
+        "query": {
+          "text": "test query"
+        }
+      }
+    },
+    {
+      "description": "auto-embedding-document-with-model",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "numCandidates": 10,
+        "query": {
+          "text": "test query"
+        },
+        "model": "voyage-4-lite"
+      }
+    },
+    {
+      "description": "auto-embedding-exact-text",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "exact": true,
+        "query": "test query"
+      }
+    },
+    {
+      "description": "auto-embedding-exact-document-with-model",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "exact": true,
+        "query": {
+          "text": "test query"
+        },
+        "model": "voyage-4-lite"
+      }
+    },
+    {
+      "description": "auto-embedding-filter",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "numCandidates": 10,
+        "query": {
+          "text": "test query"
+        },
+        "filter": {
+          "equals": {
+            "path": "flag",
+            "value": true
+          }
+        }
+      }
+    },
+    {
+      "description": "auto-embedding-auto-numCandidates",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "query": "test query"
+      }
+    },
+    {
+      "description": "auto-embedding-empty-text",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "numCandidates": 10,
+        "query": ""
+      }
+    },
+    {
+      "description": "auto-embedding-empty-document",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "numCandidates": 10,
+        "query": {}
+      }
+    },
+    {
+      "description": "auto-embedding-empty-document-text",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "numCandidates": 10,
+        "query": {
+          "text": ""
+        }
+      }
+    },
+    {
+      "description": "auto-embedding-null-document-text",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "numCandidates": 10,
+        "query": {
+          "text": null
+        }
+      }
+    },
+    {
+      "description": "auto-embedding-null-model",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "numCandidates": 10,
+        "query": "test query",
+        "model": null
+      }
+    },
+    {
+      "description": "auto-embedding-unregistered-model",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "numCandidates": 10,
+        "query": "test query",
+        "model": "custom-model"
+      }
     }
   ],
   "invalid": [
@@ -105,7 +253,8 @@
         "limit": 5,
         "exact": false,
         "numCandidates": 10
-      }
+      },
+      "errorMessageContains": "Exactly one and only one of query and queryVector can be present"
     },
     {
       "description": "negative numCandidates",
@@ -119,7 +268,8 @@
           2.0,
           2.0
         ]
-      }
+      },
+      "errorMessageContains": "must be within bounds [1..10000]"
     },
     {
       "description": "zero numCandidates",
@@ -133,7 +283,8 @@
           2.0,
           2.0
         ]
-      }
+      },
+      "errorMessageContains": "must be within bounds [1..10000]"
     },
     {
       "description": "invalid vector",
@@ -147,7 +298,8 @@
           "2.0",
           2.0
         ]
-      }
+      },
+      "errorMessageContains": "Unsupported BsonValue type: STRING"
     },
     {
       "description": "filter contains vectorSearch operator",
@@ -164,7 +316,7 @@
             "numCandidates": 10,
             "queryVector": [
               2.0,
-              "2.0",
+              2.0,
               2.0
             ]
           }
@@ -174,7 +326,284 @@
           2.0,
           2.0
         ]
-      }
+      },
+      "errorMessageContains": "vectorSearch is not allowed to be nested"
+    },
+    {
+      "description": "auto-embedding-missing-path",
+      "value": {
+        "limit": 5,
+        "numCandidates": 10,
+        "query": "test query"
+      },
+      "errorMessageContains": "\"path\" is required"
+    },
+    {
+      "description": "auto-embedding-missing-limit",
+      "value": {
+        "path": "description",
+        "numCandidates": 10,
+        "query": "test query"
+      },
+      "errorMessageContains": "\"limit\" is required"
+    },
+    {
+      "description": "auto-embedding-null-query",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "numCandidates": 10,
+        "query": null
+      },
+      "errorMessageContains": "Exactly one and only one of query and queryVector can be present"
+    },
+    {
+      "description": "auto-embedding-query-and-queryVector",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "numCandidates": 10,
+        "query": "test query",
+        "queryVector": [
+          2.0,
+          2.0,
+          2.0
+        ]
+      },
+      "errorMessageContains": "Exactly one and only one of query and queryVector can be present"
+    },
+    {
+      "description": "auto-embedding-exact-query-and-queryVector",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "exact": true,
+        "query": "test query",
+        "queryVector": [
+          2.0,
+          2.0,
+          2.0
+        ]
+      },
+      "errorMessageContains": "Exactly one and only one of query and queryVector can be present"
+    },
+    {
+      "description": "auto-embedding-numeric-query",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "numCandidates": 10,
+        "query": 42
+      },
+      "errorMessageContains": "query must be a string or document, but got INT32"
+    },
+    {
+      "description": "auto-embedding-array-query",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "numCandidates": 10,
+        "query": [
+          "test query"
+        ]
+      },
+      "errorMessageContains": "query must be a string or document, but got ARRAY"
+    },
+    {
+      "description": "auto-embedding-numeric-document-text",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "numCandidates": 10,
+        "query": {
+          "text": 42
+        }
+      },
+      "errorMessageContains": "\"text\" must be a string"
+    },
+    {
+      "description": "auto-embedding-array-document-text",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "numCandidates": 10,
+        "query": {
+          "text": [
+            "test query"
+          ]
+        }
+      },
+      "errorMessageContains": "\"text\" must be a string"
+    },
+    {
+      "description": "auto-embedding-unknown-document-option",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "numCandidates": 10,
+        "query": {
+          "text": "test query",
+          "image": "image data"
+        }
+      },
+      "errorMessageContains": "unrecognized field \"image\""
+    },
+    {
+      "description": "auto-embedding-model-inside-query",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "numCandidates": 10,
+        "query": {
+          "text": "test query",
+          "model": "voyage-4-lite"
+        }
+      },
+      "errorMessageContains": "unrecognized field \"model\""
+    },
+    {
+      "description": "auto-embedding-empty-model",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "numCandidates": 10,
+        "query": "test query",
+        "model": ""
+      },
+      "errorMessageContains": "\"model\" cannot be empty"
+    },
+    {
+      "description": "auto-embedding-numeric-model",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "numCandidates": 10,
+        "query": "test query",
+        "model": 42
+      },
+      "errorMessageContains": "\"model\" must be a string"
+    },
+    {
+      "description": "model-with-queryVector",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "numCandidates": 10,
+        "queryVector": [
+          2.0,
+          2.0,
+          2.0
+        ],
+        "model": "voyage-4-lite"
+      },
+      "errorMessageContains": "model can only be specified when using 'query' for auto-embedding"
+    },
+    {
+      "description": "auto-embedding-unknown-option",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "numCandidates": 10,
+        "query": "test query",
+        "unknown": true
+      },
+      "errorMessageContains": "unrecognized field \"unknown\""
+    },
+    {
+      "description": "auto-embedding-modality-option",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "numCandidates": 10,
+        "query": "test query",
+        "modality": "image"
+      },
+      "errorMessageContains": "unrecognized field \"modality\""
+    },
+    {
+      "description": "auto-embedding-numDimensions-option",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "numCandidates": 10,
+        "query": "test query",
+        "numDimensions": 256
+      },
+      "errorMessageContains": "unrecognized field \"numDimensions\""
+    },
+    {
+      "description": "auto-embedding-multiple-paths",
+      "value": {
+        "path": [
+          "description",
+          "title"
+        ],
+        "limit": 5,
+        "numCandidates": 10,
+        "query": "test query"
+      },
+      "errorMessageContains": "vectorSearch can have only one field path"
+    },
+    {
+      "description": "auto-embedding-zero-limit",
+      "value": {
+        "path": "description",
+        "limit": 0,
+        "numCandidates": 10,
+        "query": "test query"
+      },
+      "errorMessageContains": "must be positive"
+    },
+    {
+      "description": "auto-embedding-limit-exceeds-numCandidates",
+      "value": {
+        "path": "description",
+        "limit": 11,
+        "numCandidates": 10,
+        "query": "test query"
+      },
+      "errorMessageContains": "limit should be less than or equal to numCandidates"
+    },
+    {
+      "description": "auto-embedding-auto-limit-exceeds-maximum",
+      "value": {
+        "path": "description",
+        "limit": 10001,
+        "query": "test query"
+      },
+      "errorMessageContains": "limit cannot exceed 10000"
+    },
+    {
+      "description": "auto-embedding-exact-with-numCandidates",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "numCandidates": 10,
+        "query": "test query",
+        "exact": true
+      },
+      "errorMessageContains": "\"numCandidates\" must be omitted when \"exact\" is set to true"
+    },
+    {
+      "description": "auto-embedding-exact-missing-query",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "exact": true
+      },
+      "errorMessageContains": "Exactly one and only one of query and queryVector can be present"
+    },
+    {
+      "description": "auto-embedding-exact-invalid-document-text",
+      "value": {
+        "path": "description",
+        "limit": 5,
+        "exact": true,
+        "query": {
+          "text": 42
+        }
+      },
+      "errorMessageContains": "\"text\" must be a string"
     }
   ]
 }

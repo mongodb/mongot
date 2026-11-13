@@ -10,6 +10,7 @@ import com.xgen.testing.mongot.index.query.ApproximateVectorQueryCriteriaBuilder
 import com.xgen.testing.mongot.index.query.ExactVectorCriteriaBuilder;
 import com.xgen.testing.mongot.index.query.operators.OperatorBuilder;
 import java.util.List;
+import java.util.Optional;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.Parameterized;
@@ -44,7 +45,59 @@ public class VectorSearchOperatorTest {
     @Parameterized.Parameters(name = "{0}")
     public static Iterable<BsonDeserializationTestSuite.TestSpecWrapper<VectorSearchOperator>>
         data() {
-      return TEST_SUITE.withExamples(simple(), filter(), exact(), autoNumCandidates());
+      return TEST_SUITE.withExamples(
+          simple(),
+          filter(),
+          exact(),
+          autoNumCandidates(),
+          BsonDeserializationTestSuite.TestSpec.valid(
+              "auto-embedding-text",
+              approximateAutoEmbedding(new VectorSearchQueryInput.Text("test query"))),
+          BsonDeserializationTestSuite.TestSpec.valid(
+              "auto-embedding-text-with-model",
+              approximateAutoEmbedding(
+                  new VectorSearchQueryInput.Text("test query", Optional.of("voyage-4-lite")))),
+          BsonDeserializationTestSuite.TestSpec.valid(
+              "auto-embedding-document",
+              approximateAutoEmbedding(
+                  new VectorSearchQueryInput.MultiModal(Optional.of("test query")))),
+          BsonDeserializationTestSuite.TestSpec.valid(
+              "auto-embedding-document-with-model",
+              approximateAutoEmbedding(
+                  new VectorSearchQueryInput.MultiModal(
+                      Optional.of("test query"), Optional.of("voyage-4-lite")))),
+          BsonDeserializationTestSuite.TestSpec.valid(
+              "auto-embedding-exact-text",
+              exactAutoEmbedding(new VectorSearchQueryInput.Text("test query"))),
+          BsonDeserializationTestSuite.TestSpec.valid(
+              "auto-embedding-exact-document-with-model",
+              exactAutoEmbedding(
+                  new VectorSearchQueryInput.MultiModal(
+                      Optional.of("test query"), Optional.of("voyage-4-lite")))),
+          BsonDeserializationTestSuite.TestSpec.valid(
+              "auto-embedding-filter", filteredAutoEmbedding()),
+          BsonDeserializationTestSuite.TestSpec.valid(
+              "auto-embedding-auto-numCandidates", autoNumCandidatesEmbedding()),
+          // Embeddability and model compatibility are validated after parsing.
+          BsonDeserializationTestSuite.TestSpec.valid(
+              "auto-embedding-unregistered-model",
+              approximateAutoEmbedding(
+                  new VectorSearchQueryInput.Text("test query", Optional.of("custom-model")))),
+          BsonDeserializationTestSuite.TestSpec.valid(
+              "auto-embedding-empty-text",
+              approximateAutoEmbedding(new VectorSearchQueryInput.Text(""))),
+          BsonDeserializationTestSuite.TestSpec.valid(
+              "auto-embedding-empty-document",
+              approximateAutoEmbedding(new VectorSearchQueryInput.MultiModal(Optional.empty()))),
+          BsonDeserializationTestSuite.TestSpec.valid(
+              "auto-embedding-empty-document-text",
+              approximateAutoEmbedding(new VectorSearchQueryInput.MultiModal(Optional.of("")))),
+          BsonDeserializationTestSuite.TestSpec.valid(
+              "auto-embedding-null-document-text",
+              approximateAutoEmbedding(new VectorSearchQueryInput.MultiModal(Optional.empty()))),
+          BsonDeserializationTestSuite.TestSpec.valid(
+              "auto-embedding-null-model",
+              approximateAutoEmbedding(new VectorSearchQueryInput.Text("test query"))));
     }
 
     private static BsonDeserializationTestSuite.ValidSpec<VectorSearchOperator> simple() {
@@ -132,7 +185,50 @@ public class VectorSearchOperatorTest {
     /** Test data. */
     @Parameterized.Parameters(name = "{0}")
     public static Iterable<BsonSerializationTestSuite.TestSpec<VectorSearchOperator>> data() {
-      return List.of(simple(), filter());
+      return List.of(
+          simple(),
+          filter(),
+          BsonSerializationTestSuite.TestSpec.create(
+              "auto-embedding-text",
+              approximateAutoEmbedding(new VectorSearchQueryInput.Text("test query"))),
+          BsonSerializationTestSuite.TestSpec.create(
+              "auto-embedding-text-with-model",
+              approximateAutoEmbedding(
+                  new VectorSearchQueryInput.Text("test query", Optional.of("voyage-4-lite")))),
+          BsonSerializationTestSuite.TestSpec.create(
+              "auto-embedding-document",
+              approximateAutoEmbedding(
+                  new VectorSearchQueryInput.MultiModal(Optional.of("test query")))),
+          BsonSerializationTestSuite.TestSpec.create(
+              "auto-embedding-document-with-model",
+              approximateAutoEmbedding(
+                  new VectorSearchQueryInput.MultiModal(
+                      Optional.of("test query"), Optional.of("voyage-4-lite")))),
+          BsonSerializationTestSuite.TestSpec.create(
+              "auto-embedding-exact-text",
+              exactAutoEmbedding(new VectorSearchQueryInput.Text("test query"))),
+          BsonSerializationTestSuite.TestSpec.create(
+              "auto-embedding-exact-document-with-model",
+              exactAutoEmbedding(
+                  new VectorSearchQueryInput.MultiModal(
+                      Optional.of("test query"), Optional.of("voyage-4-lite")))),
+          BsonSerializationTestSuite.TestSpec.create(
+              "auto-embedding-filter", filteredAutoEmbedding()),
+          BsonSerializationTestSuite.TestSpec.create(
+              "auto-embedding-auto-numCandidates", autoNumCandidatesEmbedding()),
+          BsonSerializationTestSuite.TestSpec.create(
+              "auto-embedding-unregistered-model",
+              approximateAutoEmbedding(
+                  new VectorSearchQueryInput.Text("test query", Optional.of("custom-model")))),
+          BsonSerializationTestSuite.TestSpec.create(
+              "auto-embedding-empty-text",
+              approximateAutoEmbedding(new VectorSearchQueryInput.Text(""))),
+          BsonSerializationTestSuite.TestSpec.create(
+              "auto-embedding-empty-document",
+              approximateAutoEmbedding(new VectorSearchQueryInput.MultiModal(Optional.empty()))),
+          BsonSerializationTestSuite.TestSpec.create(
+              "auto-embedding-empty-document-text",
+              approximateAutoEmbedding(new VectorSearchQueryInput.MultiModal(Optional.of("")))));
     }
 
     @Test
@@ -174,5 +270,50 @@ public class VectorSearchOperatorTest {
                       .build())
               .build());
     }
+  }
+
+  private static VectorSearchOperator approximateAutoEmbedding(VectorSearchQueryInput query) {
+    return OperatorBuilder.vectorSearch()
+        .criteria(
+            ApproximateVectorQueryCriteriaBuilder.builder()
+                .path("description")
+                .query(query)
+                .numCandidates(10)
+                .limit(5)
+                .build())
+        .build();
+  }
+
+  private static VectorSearchOperator exactAutoEmbedding(VectorSearchQueryInput query) {
+    return OperatorBuilder.vectorSearch()
+        .criteria(
+            ExactVectorCriteriaBuilder.builder().path("description").query(query).limit(5).build())
+        .build();
+  }
+
+  private static VectorSearchOperator filteredAutoEmbedding() {
+    return OperatorBuilder.vectorSearch()
+        .criteria(
+            ApproximateVectorQueryCriteriaBuilder.builder()
+                .path("description")
+                .query(new VectorSearchQueryInput.MultiModal(Optional.of("test query")))
+                .filter(
+                    new VectorSearchFilter.OperatorFilter(
+                        OperatorBuilder.equals().path("flag").value(true).build()))
+                .numCandidates(10)
+                .limit(5)
+                .build())
+        .build();
+  }
+
+  private static VectorSearchOperator autoNumCandidatesEmbedding() {
+    return OperatorBuilder.vectorSearch()
+        .criteria(
+            ApproximateVectorQueryCriteriaBuilder.builder()
+                .path("description")
+                .query(new VectorSearchQueryInput.Text("test query"))
+                .limit(5)
+                .build())
+        .build();
   }
 }

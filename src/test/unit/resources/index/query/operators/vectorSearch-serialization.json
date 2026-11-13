@@ -54,6 +54,244 @@
           "returnStoredSource": false
         }
       }
+    },
+    {
+      "description": "auto-embedding-text",
+      "value": {
+        "vectorSearch": {
+          "score": {
+            "boost": {
+              "value": 1.0
+            }
+          },
+          "path": "description",
+          "limit": 5,
+          "exact": false,
+          "numCandidates": 10,
+          "query": "test query",
+          "returnStoredSource": false
+        }
+      }
+    },
+    {
+      "description": "auto-embedding-text-with-model",
+      "value": {
+        "vectorSearch": {
+          "score": {
+            "boost": {
+              "value": 1.0
+            }
+          },
+          "path": "description",
+          "limit": 5,
+          "exact": false,
+          "numCandidates": 10,
+          "query": "test query",
+          "model": "voyage-4-lite",
+          "returnStoredSource": false
+        }
+      }
+    },
+    {
+      "description": "auto-embedding-document",
+      "value": {
+        "vectorSearch": {
+          "score": {
+            "boost": {
+              "value": 1.0
+            }
+          },
+          "path": "description",
+          "limit": 5,
+          "exact": false,
+          "numCandidates": 10,
+          "query": {
+            "text": "test query"
+          },
+          "returnStoredSource": false
+        }
+      }
+    },
+    {
+      "description": "auto-embedding-document-with-model",
+      "value": {
+        "vectorSearch": {
+          "score": {
+            "boost": {
+              "value": 1.0
+            }
+          },
+          "path": "description",
+          "limit": 5,
+          "exact": false,
+          "numCandidates": 10,
+          "query": {
+            "text": "test query"
+          },
+          "model": "voyage-4-lite",
+          "returnStoredSource": false
+        }
+      }
+    },
+    {
+      "description": "auto-embedding-exact-text",
+      "value": {
+        "vectorSearch": {
+          "score": {
+            "boost": {
+              "value": 1.0
+            }
+          },
+          "path": "description",
+          "limit": 5,
+          "exact": true,
+          "query": "test query",
+          "returnStoredSource": false
+        }
+      }
+    },
+    {
+      "description": "auto-embedding-exact-document-with-model",
+      "value": {
+        "vectorSearch": {
+          "score": {
+            "boost": {
+              "value": 1.0
+            }
+          },
+          "path": "description",
+          "limit": 5,
+          "exact": true,
+          "query": {
+            "text": "test query"
+          },
+          "model": "voyage-4-lite",
+          "returnStoredSource": false
+        }
+      }
+    },
+    {
+      "description": "auto-embedding-filter",
+      "value": {
+        "vectorSearch": {
+          "score": {
+            "boost": {
+              "value": 1.0
+            }
+          },
+          "path": "description",
+          "limit": 5,
+          "exact": false,
+          "numCandidates": 10,
+          "query": {
+            "text": "test query"
+          },
+          "filter": {
+            "equals": {
+              "path": "flag",
+              "value": true,
+              "score": {
+                "boost": {
+                  "value": 1.0
+                }
+              }
+            }
+          },
+          "returnStoredSource": false
+        }
+      }
+    },
+    {
+      "description": "auto-embedding-auto-numCandidates",
+      "value": {
+        "vectorSearch": {
+          "score": {
+            "boost": {
+              "value": 1.0
+            }
+          },
+          "path": "description",
+          "limit": 5,
+          "exact": false,
+          "query": "test query",
+          "returnStoredSource": false
+        }
+      }
+    },
+    {
+      "description": "auto-embedding-empty-text",
+      "value": {
+        "vectorSearch": {
+          "score": {
+            "boost": {
+              "value": 1.0
+            }
+          },
+          "path": "description",
+          "limit": 5,
+          "exact": false,
+          "numCandidates": 10,
+          "query": "",
+          "returnStoredSource": false
+        }
+      }
+    },
+    {
+      "description": "auto-embedding-empty-document",
+      "value": {
+        "vectorSearch": {
+          "score": {
+            "boost": {
+              "value": 1.0
+            }
+          },
+          "path": "description",
+          "limit": 5,
+          "exact": false,
+          "numCandidates": 10,
+          "query": {},
+          "returnStoredSource": false
+        }
+      }
+    },
+    {
+      "description": "auto-embedding-empty-document-text",
+      "value": {
+        "vectorSearch": {
+          "score": {
+            "boost": {
+              "value": 1.0
+            }
+          },
+          "path": "description",
+          "limit": 5,
+          "exact": false,
+          "numCandidates": 10,
+          "query": {
+            "text": ""
+          },
+          "returnStoredSource": false
+        }
+      }
+    },
+    {
+      "description": "auto-embedding-unregistered-model",
+      "value": {
+        "vectorSearch": {
+          "score": {
+            "boost": {
+              "value": 1.0
+            }
+          },
+          "path": "description",
+          "limit": 5,
+          "exact": false,
+          "numCandidates": 10,
+          "query": "test query",
+          "model": "custom-model",
+          "returnStoredSource": false
+        }
+      }
     }
   ]
 }
