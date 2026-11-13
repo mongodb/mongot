@@ -27,6 +27,7 @@ import com.xgen.mongot.catalogservice.TopologyMismatchException;
 import com.xgen.mongot.catalogservice.schema.AuthoritativeIndexKey;
 import com.xgen.mongot.catalogservice.schema.IndexEntry;
 import com.xgen.mongot.catalogservice.schema.IndexStatsEntry;
+import com.xgen.mongot.catalogservice.schema.IndexStatusP;
 import com.xgen.mongot.catalogservice.schema.ServerStateEntry;
 import com.xgen.mongot.config.manager.CachedIndexInfoProvider;
 import com.xgen.mongot.index.AggregatedIndexMetrics;
@@ -539,6 +540,107 @@ public class AicListSearchIndexesCommandTest {
     assertEquals(0, response.getInt32("ok").getValue());
     assertEquals(Errors.COMMAND_FAILED.code, response.getInt32("code").getValue());
     assertEquals("Failed to fetch server state", response.getString("errmsg").getValue());
+  }
+
+  @Test
+  public void testOneUnparsableHostDefinitionOmitsOnlyThatHost() throws Exception {
+    var indexId = new ObjectId();
+    var indexDefinition = createIndexDefinition(indexId, INDEX_NAME);
+    when(this.mockAic.listIndexes(COLLECTION_UUID))
+        .thenReturn(List.of(toIndexEntry(indexDefinition)));
+
+    var healthyServerId = new ObjectId();
+    var unhealthyServerId = new ObjectId();
+    when(this.mockServerState.list(any(BsonDocument.class)))
+        .thenReturn(
+            List.of(
+                new ServerStateEntry(healthyServerId, "healthy-server", Instant.now()),
+                new ServerStateEntry(unhealthyServerId, "unhealthy-server", Instant.now())));
+
+    var healthyStats =
+        new IndexStatsEntry(
+            new IndexStatsEntry.IndexStatsKey(healthyServerId, indexId),
+            IndexDefinition.Type.SEARCH,
+            Optional.of(
+                new IndexStatsEntry.DetailedIndexStats(
+                    new IndexStatusP(
+                        IndexStatusP.StatusCode.STEADY,
+                        Optional.empty(),
+                        Optional.empty(),
+                        Optional.empty()),
+                    indexDefinition.toBson(),
+                    Optional.empty())),
+            Optional.empty());
+
+    BsonDocument unparsableDefinition = indexDefinition.toBson();
+    unparsableDefinition.remove("indexID");
+    var unhealthyStats =
+        new IndexStatsEntry(
+            new IndexStatsEntry.IndexStatsKey(unhealthyServerId, indexId),
+            IndexDefinition.Type.SEARCH,
+            Optional.of(
+                new IndexStatsEntry.DetailedIndexStats(
+                    new IndexStatusP(
+                        IndexStatusP.StatusCode.STEADY,
+                        Optional.empty(),
+                        Optional.empty(),
+                        Optional.empty()),
+                    unparsableDefinition,
+                    Optional.empty())),
+            Optional.empty());
+
+    when(this.mockIndexStats.list(any(BsonDocument.class)))
+        .thenReturn(List.of(healthyStats, unhealthyStats));
+
+    var command = createCommand(createListDefinition());
+    BsonDocument response = command.run();
+
+    assertEquals(1, response.getInt32("ok").getValue());
+    BsonArray firstBatch = response.getDocument("cursor").getArray("firstBatch");
+    assertEquals(1, firstBatch.size());
+    BsonArray statusDetail = firstBatch.get(0).asDocument().getArray("statusDetail");
+    assertEquals(1, statusDetail.size());
+    assertEquals(
+        "healthy-server", statusDetail.get(0).asDocument().getString("hostname").getValue());
+  }
+
+  @Test
+  public void testUnparsableStatsDefinitionOmitsHost() throws Exception {
+    var indexId = new ObjectId();
+    var indexDefinition = createIndexDefinition(indexId, INDEX_NAME);
+    when(this.mockAic.listIndexes(COLLECTION_UUID))
+        .thenReturn(List.of(toIndexEntry(indexDefinition)));
+
+    var serverId = new ObjectId();
+    var server = new ServerStateEntry(serverId, "test-server", Instant.now());
+    when(this.mockServerState.list(any(BsonDocument.class))).thenReturn(List.of(server));
+
+    BsonDocument unparsableDefinition = indexDefinition.toBson();
+    unparsableDefinition.remove("indexID");
+    var detailedStats =
+        new IndexStatsEntry.DetailedIndexStats(
+            new IndexStatusP(
+                IndexStatusP.StatusCode.STEADY,
+                Optional.empty(),
+                Optional.empty(),
+                Optional.empty()),
+            unparsableDefinition,
+            Optional.empty());
+    var indexStats =
+        new IndexStatsEntry(
+            new IndexStatsEntry.IndexStatsKey(serverId, indexId),
+            IndexDefinition.Type.SEARCH,
+            Optional.of(detailedStats),
+            Optional.empty());
+    when(this.mockIndexStats.list(any(BsonDocument.class))).thenReturn(List.of(indexStats));
+
+    var command = createCommand(createListDefinition());
+    BsonDocument response = command.run();
+
+    assertEquals(1, response.getInt32("ok").getValue());
+    BsonArray firstBatch = response.getDocument("cursor").getArray("firstBatch");
+    assertEquals(1, firstBatch.size());
+    assertEquals(0, firstBatch.get(0).asDocument().getArray("statusDetail").size());
   }
 
   @Test

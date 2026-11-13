@@ -4,6 +4,7 @@ import com.mongodb.client.model.Filters;
 import com.xgen.mongot.index.definition.IndexDefinition;
 import com.xgen.mongot.index.synonym.SynonymDetailedStatus;
 import com.xgen.mongot.util.bson.parser.BsonDocumentBuilder;
+import com.xgen.mongot.util.bson.parser.BsonDocumentParser;
 import com.xgen.mongot.util.bson.parser.BsonParseException;
 import com.xgen.mongot.util.bson.parser.DocumentEncodable;
 import com.xgen.mongot.util.bson.parser.DocumentParser;
@@ -62,12 +63,19 @@ public record IndexStatsEntry(
         .build();
   }
 
-  public static IndexStatsEntry fromBson(DocumentParser parser) throws BsonParseException {
-    return new IndexStatsEntry(
-        parser.getField(Fields.INDEX_STATS_KEY).unwrap(),
-        parser.getField(Fields.TYPE).unwrap(),
-        parser.getField(Fields.MAIN_INDEX).unwrap(),
-        parser.getField(Fields.STAGED_INDEX).unwrap());
+  /**
+   * Parses a persisted row, ignoring fields this version does not know. Use this on read paths that
+   * must not drop a row written by a newer mongot.
+   */
+  public static IndexStatsEntry fromBsonDocument(BsonDocument document) throws BsonParseException {
+    try (DocumentParser parser =
+        BsonDocumentParser.fromRoot(document).allowUnknownFields(true).build()) {
+      return new IndexStatsEntry(
+          parser.getField(Fields.INDEX_STATS_KEY).unwrap(),
+          parser.getField(Fields.TYPE).unwrap(),
+          parser.getField(Fields.MAIN_INDEX).unwrap(),
+          parser.getField(Fields.STAGED_INDEX).unwrap());
+    }
   }
 
   public static BsonDocument keyAsBson(IndexStatsKey indexKey) {
@@ -147,9 +155,17 @@ public record IndexStatsEntry(
 
   public record DetailedIndexStats(
       IndexStatusP status,
-      IndexDefinition definition,
+      BsonDocument definition,
       Optional<Map<String, SynonymDetailedStatus>> synonymDetailedStatusMap)
       implements DocumentEncodable {
+
+    /** Convenience builder from the in-memory model, for callers that already have it parsed. */
+    public DetailedIndexStats(
+        IndexStatusP status,
+        IndexDefinition definition,
+        Optional<Map<String, SynonymDetailedStatus>> synonymDetailedStatusMap) {
+      this(status, definition.toBson(), synonymDetailedStatusMap);
+    }
 
     static class Fields {
       static final Field.Required<IndexStatusP> INDEX_STATUS =
@@ -158,11 +174,8 @@ public record IndexStatsEntry(
               .allowUnknownFields()
               .required();
 
-      static final Field.Required<IndexDefinition> INDEX_DEFINITION =
-          Field.builder("definition")
-              .classField(IndexDefinition::fromBson)
-              .allowUnknownFields()
-              .required();
+      static final Field.Required<BsonDocument> INDEX_DEFINITION =
+          Field.builder("definition").documentField().required();
 
       static final Field.Optional<Map<String, SynonymDetailedStatus>> SYNONYM_DETAILED_STATUS_MAP =
           Field.builder("synonymDetailedStatusMap")

@@ -1,6 +1,6 @@
 package com.xgen.mongot.catalogservice.schema;
 
-import static com.xgen.testing.BsonDeserializationTestSuite.fromDocument;
+import static com.xgen.testing.BsonDeserializationTestSuite.fromRootDocument;
 import static com.xgen.testing.BsonSerializationTestSuite.fromEncodable;
 
 import com.xgen.mongot.index.definition.IndexDefinition;
@@ -34,7 +34,7 @@ public class IndexStatsEntryTest {
   public static class DeserializationTest {
     private static final String SUITE_NAME = "index-stats-deserialization";
     private static final BsonDeserializationTestSuite<IndexStatsEntry> TEST_SUITE =
-        fromDocument(RESOURCE_PATH, SUITE_NAME, IndexStatsEntry::fromBson);
+        fromRootDocument(RESOURCE_PATH, SUITE_NAME, IndexStatsEntry::fromBsonDocument);
 
     private final BsonDeserializationTestSuite.TestSpecWrapper<IndexStatsEntry> testSpec;
 

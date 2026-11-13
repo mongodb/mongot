@@ -5,6 +5,7 @@ java_library(
     srcs = [
         "IndexEntryMapper.java",
         "IndexMapper.java",
+        "UnparseableIndexDefinitionException.java",
     ],
     visibility = ["//visibility:public"],
     exports = [
@@ -22,7 +23,9 @@ java_library(
         "//src/main/java/com/xgen/mongot/server/command/management/definition",
         "//src/main/java/com/xgen/mongot/server/command/management/definition/common",
         "//src/main/java/com/xgen/mongot/util",
+        "//src/main/java/com/xgen/mongot/util/bson/parser",
         "@maven//:com_google_guava_guava",
         "@maven//:org_mongodb_bson",
+        "@maven//:org_slf4j_slf4j_api",
     ],
 )

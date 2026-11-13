@@ -78,7 +78,7 @@ public class IndexStatsEntryMapperTest {
     assertEquals(IndexDefinition.Type.SEARCH, result.type());
     assertTrue(result.mainIndex().isPresent());
     assertEquals(IndexStatusP.StatusCode.STEADY, result.mainIndex().get().status().statusCode());
-    assertEquals(searchDef, result.mainIndex().get().definition());
+    assertEquals(searchDef.toBson(), result.mainIndex().get().definition());
     assertTrue(result.mainIndex().get().synonymDetailedStatusMap().isPresent());
     assertEquals(synonymStatusMap, result.mainIndex().get().synonymDetailedStatusMap().get());
     assertFalse(result.stagedIndex().isPresent());
@@ -226,7 +226,7 @@ public class IndexStatsEntryMapperTest {
     assertEquals(IndexDefinition.Type.VECTOR_SEARCH, result.type());
     assertTrue(result.mainIndex().isPresent());
     assertEquals(IndexStatusP.StatusCode.STEADY, result.mainIndex().get().status().statusCode());
-    assertEquals(vectorDef, result.mainIndex().get().definition());
+    assertEquals(vectorDef.toBson(), result.mainIndex().get().definition());
     assertFalse(result.mainIndex().get().synonymDetailedStatusMap().isPresent());
     assertFalse(result.stagedIndex().isPresent());
   }

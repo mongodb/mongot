@@ -10,18 +10,24 @@ import com.xgen.mongot.index.status.SynonymStatus;
 import com.xgen.mongot.index.synonym.SynonymDetailedStatus;
 import com.xgen.mongot.server.command.management.definition.ListSearchIndexesResponseDefinition;
 import com.xgen.mongot.util.Check;
+import com.xgen.mongot.util.bson.parser.BsonDocumentParser;
+import com.xgen.mongot.util.bson.parser.BsonParseException;
 import java.time.Instant;
 import java.util.Collection;
 import java.util.Comparator;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.Collectors;
 import org.bson.BsonDocument;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 
 public class IndexEntryMapper {
 
+  private static final Logger LOG = LoggerFactory.getLogger(IndexEntryMapper.class);
   private static final Long DEFAULT_INDEX_VERSION = 0L;
   private static final Comparator<IndexStatus.StatusCode> INDEX_STATUS_PRIORITY_COMPARATOR =
       Comparator.comparingInt(IndexMapper::toIndexPriority);
@@ -55,6 +61,8 @@ public class IndexEntryMapper {
             .filter(version -> version >= Integer.MIN_VALUE && version <= Integer.MAX_VALUE);
     long latestVersion = definitionVersion.orElse(DEFAULT_INDEX_VERSION);
 
+    Map<String, IndexStatsEntry> parsableIndexStatsPerServer =
+        filterParsableDefinitions(indexStatsPerServer);
     return new ListSearchIndexesResponseDefinition.IndexEntry(
         entry.indexId(),
         entry.indexKey().indexName(),
@@ -70,15 +78,39 @@ public class IndexEntryMapper {
                             .findFirst())
                 .orElse(IndexDefinition.Type.SEARCH)),
         IndexMapper.toExternalStatus(
-            computeConsolidatedIndexStatus(indexStatsPerServer.values(), latestVersion)),
-        areAllIndexesQueryable(indexStatsPerServer.values()),
+            computeConsolidatedIndexStatus(parsableIndexStatsPerServer.values(), latestVersion)),
+        areAllIndexesQueryable(parsableIndexStatsPerServer.values()),
         toDefinitionVersion(
             definitionVersion, IndexDefinition.getDefinitionVersionCreatedAtFromBson(definition)),
         customerDef,
-        toHostStatusDetails(indexStatsPerServer, latestVersion),
-        computeConsolidatedSynonymStatus(indexStatsPerServer.values()),
-        computeConsolidatedSynonymStatusDetails(indexStatsPerServer.values()),
+        toHostStatusDetails(parsableIndexStatsPerServer, latestVersion),
+        computeConsolidatedSynonymStatus(parsableIndexStatsPerServer.values()),
+        computeConsolidatedSynonymStatusDetails(parsableIndexStatsPerServer.values()),
         numDocs);
+  }
+
+  /**
+   * Drops hosts whose persisted definition cannot be parsed, matching the previous behavior where
+   * such a row never reached this mapper.
+   */
+  private static Map<String, IndexStatsEntry> filterParsableDefinitions(
+      Map<String, IndexStatsEntry> indexStatsPerServer) {
+    Map<String, IndexStatsEntry> parsable = new LinkedHashMap<>();
+    indexStatsPerServer.forEach(
+        (host, entry) -> {
+          try {
+            entry.mainIndex().ifPresent(detail -> parseDefinition(detail.definition()));
+            entry.stagedIndex().ifPresent(detail -> parseDefinition(detail.definition()));
+            parsable.put(host, entry);
+          } catch (UnparseableIndexDefinitionException e) {
+            LOG.atWarn()
+                .addKeyValue("host", host)
+                .addKeyValue("entry", entry)
+                .setCause(e)
+                .log("Ignoring unparsed document from Index Stats Catalog");
+          }
+        });
+    return parsable;
   }
 
   /**
@@ -110,15 +142,15 @@ public class IndexEntryMapper {
     // a full (validated) IndexStatus, which this response only ever needed statusCode/message from.
     IndexStatus.StatusCode statusCode =
         IndexStatusMapper.fromPersisted(detailedIndexStats.status().statusCode());
+    IndexDefinition definition = parseDefinition(detailedIndexStats.definition());
     return new ListSearchIndexesResponseDefinition.HostIndexStatusDetail(
         IndexMapper.toExternalStatus(statusCode),
         IndexStatus.canServiceQueries(statusCode),
         computeSynonymStatus(detailedIndexStats).map(IndexMapper::toExternalSynonymStatus),
         toSynonymStatusDetails(detailedIndexStats),
         toDefinitionVersion(
-            detailedIndexStats.definition().getDefinitionVersion(),
-            detailedIndexStats.definition().getDefinitionVersionCreatedAt()),
-        IndexMapper.toExternal(detailedIndexStats.definition()),
+            definition.getDefinitionVersion(), definition.getDefinitionVersionCreatedAt()),
+        IndexMapper.toExternal(definition),
         detailedIndexStats.status().message());
   }
 
@@ -173,6 +205,7 @@ public class IndexEntryMapper {
             entry
                 .mainIndex()
                 .map(IndexStatsEntry.DetailedIndexStats::definition)
+                .map(IndexEntryMapper::parseDefinition)
                 .flatMap(IndexDefinition::getDefinitionVersion)
                 .orElse(DEFAULT_INDEX_VERSION),
             latestVersion);
@@ -182,7 +215,9 @@ public class IndexEntryMapper {
             .map(
                 staged ->
                     Objects.equals(
-                        staged.definition().getDefinitionVersion().orElse(DEFAULT_INDEX_VERSION),
+                        parseDefinition(staged.definition())
+                            .getDefinitionVersion()
+                            .orElse(DEFAULT_INDEX_VERSION),
                         latestVersion))
             .orElse(false);
 
@@ -320,6 +355,15 @@ public class IndexEntryMapper {
             .map(s -> SynonymStatus.toExternal(s.statusCode()))
             .toList();
     return findHighestPrioritySynonymStatus(externalStatuses);
+  }
+
+  /** Parses the opaque persisted definition at the point of use. */
+  private static IndexDefinition parseDefinition(BsonDocument definition) {
+    try (var parser = BsonDocumentParser.fromRoot(definition).allowUnknownFields(true).build()) {
+      return IndexDefinition.fromBson(parser);
+    } catch (BsonParseException e) {
+      throw new UnparseableIndexDefinitionException(e);
+    }
   }
 
   /** Finds the synonym status with the highest priority from a collection of statuses. */
