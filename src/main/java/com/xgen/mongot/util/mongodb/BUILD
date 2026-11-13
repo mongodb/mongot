@@ -13,6 +13,7 @@ java_library(
         "CollectionScanFindCommand.java",
         "CollectionStatsCommand.java",
         "CollectionStatsResponse.java",
+        "CollectionUuidAggregateOperation.java",
         "ConnectionInfo.java",
         "ConnectionStringBuilder.java",
         "ConnectionStringUtil.java",

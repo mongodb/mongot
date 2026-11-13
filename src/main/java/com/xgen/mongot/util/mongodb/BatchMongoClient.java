@@ -8,6 +8,7 @@ import com.mongodb.MongoDriverInformation;
 import com.mongodb.ReadConcern;
 import com.mongodb.RequestContext;
 import com.mongodb.client.ClientSession;
+import com.mongodb.client.MongoDatabase;
 import com.mongodb.client.SynchronousContextProvider;
 import com.mongodb.client.internal.ClientSessionBinding;
 import com.mongodb.client.internal.MongoClientImpl;
@@ -149,6 +150,11 @@ public class BatchMongoClient implements AutoCloseable {
   /** Create a new client session with given options. */
   public ClientSession openSession(ClientSessionOptions options) {
     return this.internalMongoClient.startSession(options);
+  }
+
+  /** Returns a database handle using this client's settings and connection pool. */
+  public MongoDatabase getDatabase(String name) {
+    return this.internalMongoClient.getDatabase(name);
   }
 
   /** Returns the {@link MongoClientSettings} used by this client. */
