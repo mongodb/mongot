@@ -26,6 +26,7 @@ public class LuceneIndexSearcher extends IndexSearcher {
   private final Optional<SortedSetDocValuesReaderState> facetsState;
   private final Optional<TokenFacetsStateCache> tokenFacetsStateCache;
   private final FieldToSortableTypesMapping fieldToSortableTypesMapping;
+  private final Optional<Executor> executor;
 
   @VisibleForTesting
   public static LuceneIndexSearcher create(
@@ -124,6 +125,7 @@ public class LuceneIndexSearcher extends IndexSearcher {
       Optional<TokenFacetsStateCache> tokenFacetsStateCache,
       Optional<SortedSetDocValuesReaderState> facetsState) {
     super(newReader);
+    this.executor = Optional.empty();
     this.fieldToSortableTypesMapping = fieldToSortableTypesMapping;
     this.facetsState = facetsState;
     this.tokenFacetsStateCache = tokenFacetsStateCache;
@@ -136,6 +138,7 @@ public class LuceneIndexSearcher extends IndexSearcher {
    */
   protected LuceneIndexSearcher(LuceneIndexSearcher other) {
     super(other.getIndexReader());
+    this.executor = Optional.empty();
     setSimilarity(other.getSimilarity());
     setQueryCache(other.getQueryCache());
     this.facetsState = other.facetsState;
@@ -148,7 +151,12 @@ public class LuceneIndexSearcher extends IndexSearcher {
    * {@param other}, as only one IndexReader per index is optimal for performance reasons.
    */
   protected LuceneIndexSearcher(LuceneIndexSearcher other, Executor executor) {
-    super(other.getIndexReader(), executor);
+    this(other, Optional.of(executor));
+  }
+
+  private LuceneIndexSearcher(LuceneIndexSearcher other, Optional<Executor> executor) {
+    super(other.getIndexReader(), executor.orElse(null));
+    this.executor = executor;
     setSimilarity(other.getSimilarity());
     setQueryCache(other.getQueryCache());
     this.facetsState = other.facetsState;
@@ -267,5 +275,20 @@ public class LuceneIndexSearcher extends IndexSearcher {
 
   public Optional<TokenFacetsStateCache> getTokenFacetsStateCache() {
     return this.tokenFacetsStateCache;
+  }
+
+  /**
+   * Returns the searcher a drill sideways search runs on. It shares the reader, caches and executor
+   * with this searcher but not Lucene's timeout, because the drill sideways scorer only accepts the
+   * whole document range and fails when the timeout wrapper scores it in chunks.
+   */
+  public LuceneIndexSearcher forDrillSideways() {
+    return new DrillSidewaysSearcher(this);
+  }
+
+  private static final class DrillSidewaysSearcher extends LuceneIndexSearcher {
+    private DrillSidewaysSearcher(LuceneIndexSearcher other) {
+      super(other, other.executor);
+    }
   }
 }

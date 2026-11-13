@@ -127,6 +127,15 @@ public class ProfilingIndexSearcherTest {
     }
 
     @Test
+    public void forDrillSideways_profilingSearcher_returnsItself() throws IOException {
+      var indexSearcher = newProfilingSearcher();
+
+      var drillSidewaysSearcher = indexSearcher.forDrillSideways();
+
+      Truth.assertThat(drillSidewaysSearcher).isSameInstanceAs(indexSearcher);
+    }
+
+    @Test
     public void testDeprecatedSearchCreatesNewQueryExecutionContext() throws IOException {
       var mockQueryProfiler = spy(new QueryProfiler());
 
@@ -146,6 +155,21 @@ public class ProfilingIndexSearcherTest {
       indexSearcher.search(new MatchAllDocsQuery(), new TopScoreDocCollectorManager(5, 0));
 
       Mockito.verify(mockQueryProfiler, Mockito.times(1)).createQueryExecutionContext();
+    }
+
+    private ProfilingIndexSearcher newProfilingSearcher() throws IOException {
+      return new ProfilingIndexSearcher(
+          LuceneIndexSearcher.create(
+              this.validator.getIndexReader(),
+              new QueryCacheProvider.DefaultQueryCacheProvider(),
+              Optional.empty(),
+              Optional.empty(),
+              false,
+              false,
+              Optional.empty()),
+          new QueryProfiler(),
+          new CollectorTimingFeatureExplainer(),
+          new MetadataFeatureExplainer());
     }
 
     @Test

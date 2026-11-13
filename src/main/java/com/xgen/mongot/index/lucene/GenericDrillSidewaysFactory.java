@@ -47,7 +47,7 @@ class GenericDrillSidewaysFactory {
       Optional<FieldPath> returnScope) {
 
     return new MongotDrillSideways(
-        searcher,
+        searcher.forDrillSideways(),
         new FacetsConfig(),
         collector,
         facetContext,

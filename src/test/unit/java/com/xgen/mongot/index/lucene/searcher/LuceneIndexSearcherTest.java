@@ -1,17 +1,26 @@
 package com.xgen.mongot.index.lucene.searcher;
 
 import static com.google.common.truth.Truth.assertThat;
+import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.atLeastOnce;
+import static org.mockito.Mockito.spy;
+import static org.mockito.Mockito.verify;
 
 import com.xgen.mongot.index.IndexMetricsUpdater;
 import com.xgen.mongot.index.definition.IndexDefinition;
 import com.xgen.mongot.index.lucene.field.FieldName;
 import com.xgen.mongot.util.FieldPath;
+import com.xgen.mongot.util.concurrent.Executors;
+import com.xgen.mongot.util.concurrent.NamedExecutorService;
 import com.xgen.testing.mongot.mock.index.SearchIndex;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.IOException;
 import java.util.Optional;
 import org.apache.lucene.document.Document;
 import org.apache.lucene.document.NumericDocValuesField;
 import org.apache.lucene.document.SortedSetDocValuesField;
+import org.apache.lucene.facet.DrillDownQuery;
+import org.apache.lucene.facet.DrillSideways;
 import org.apache.lucene.facet.FacetsConfig;
 import org.apache.lucene.facet.sortedset.SortedSetDocValuesFacetField;
 import org.apache.lucene.index.DirectoryReader;
@@ -19,6 +28,8 @@ import org.apache.lucene.index.IndexReader;
 import org.apache.lucene.index.IndexWriter;
 import org.apache.lucene.index.IndexWriterConfig;
 import org.apache.lucene.index.NoMergePolicy;
+import org.apache.lucene.search.MatchAllDocsQuery;
+import org.apache.lucene.search.TopScoreDocCollectorManager;
 import org.apache.lucene.store.ByteBuffersDirectory;
 import org.apache.lucene.store.Directory;
 import org.apache.lucene.util.BytesRef;
@@ -412,6 +423,99 @@ public class LuceneIndexSearcherTest {
           .containsEntry(FieldPath.newRoot("two"), FieldName.TypeField.NUMBER_INT64_V2);
       assertThat(mapping)
           .containsEntry(FieldPath.newRoot("three"), FieldName.TypeField.NUMBER_INT64_V2);
+    }
+  }
+
+  private static final FacetsConfig FACETS_CONFIG = new FacetsConfig();
+
+  /**
+   * Indexes 21 documents, one segment each so that Lucene splits them over several slices, 7 of
+   * them with the "dim" value "value0".
+   */
+  private static LuceneIndexSearcher facetedSearcher(Directory directory) throws IOException {
+    try (IndexWriter writer =
+        new IndexWriter(
+            directory, new IndexWriterConfig().setMergePolicy(NoMergePolicy.INSTANCE))) {
+      for (int i = 0; i < 21; i++) {
+        Document doc = new Document();
+        doc.add(new SortedSetDocValuesFacetField("dim", "value" + i % 3));
+        writer.addDocument(FACETS_CONFIG.build(doc));
+        writer.commit();
+      }
+    }
+    return LuceneIndexSearcher.create(
+        DirectoryReader.open(directory),
+        new QueryCacheProvider.DefaultQueryCacheProvider(),
+        Optional.empty(),
+        Optional.empty(),
+        true,
+        false,
+        Optional.empty());
+  }
+
+  private static long drillSidewaysHits(
+      LuceneIndexSearcher drillSidewaysSearcher, LuceneIndexSearcher source) throws IOException {
+    DrillSideways drillSideways =
+        new DrillSideways(
+            drillSidewaysSearcher, FACETS_CONFIG, source.getFacetsState().orElseThrow());
+    DrillDownQuery query = new DrillDownQuery(FACETS_CONFIG, new MatchAllDocsQuery());
+    query.add("dim", "value0");
+    return drillSideways
+        .search(query, new TopScoreDocCollectorManager(10, null, Integer.MAX_VALUE))
+        .collectorResult
+        .totalHits
+        .value();
+  }
+
+  @Test
+  public void forDrillSideways_searcherWithTimeout_searchReturnsHits() throws IOException {
+    try (Directory directory = new ByteBuffersDirectory()) {
+      LuceneIndexSearcher searcher = facetedSearcher(directory);
+      searcher.setTimeout(() -> false);
+
+      assertThat(drillSidewaysHits(searcher.forDrillSideways(), searcher)).isEqualTo(7);
+    }
+  }
+
+  @Test
+  public void forDrillSideways_searcherWithTimeout_hasNoLuceneTimeout() throws IOException {
+    try (Directory directory = new ByteBuffersDirectory()) {
+      LuceneIndexSearcher searcher = facetedSearcher(directory);
+      searcher.setTimeout(() -> false);
+
+      LuceneIndexSearcher drillSidewaysSearcher = searcher.forDrillSideways();
+
+      assertThat(drillSidewaysSearcher.getTimeout()).isNull();
+    }
+  }
+
+  @Test
+  public void forDrillSideways_anySearcher_sharesReaderAndFacetsState() throws IOException {
+    try (Directory directory = new ByteBuffersDirectory()) {
+      LuceneIndexSearcher searcher = facetedSearcher(directory);
+
+      LuceneIndexSearcher drillSidewaysSearcher = searcher.forDrillSideways();
+
+      assertThat(drillSidewaysSearcher.getIndexReader())
+          .isSameInstanceAs(searcher.getIndexReader());
+      assertThat(drillSidewaysSearcher.getFacetsState()).isEqualTo(searcher.getFacetsState());
+    }
+  }
+
+  @Test
+  public void forDrillSideways_concurrentSearcher_searchUsesTheExecutor() throws IOException {
+    NamedExecutorService executor =
+        spy(Executors.fixedSizeThreadScheduledExecutor("test", 2, new SimpleMeterRegistry()));
+    try (Directory directory = new ByteBuffersDirectory()) {
+      LuceneIndexSearcher searcher =
+          new ConcurrentIndexSearcher(facetedSearcher(directory), executor);
+      searcher.setTimeout(() -> false);
+
+      assertThat(drillSidewaysHits(searcher.forDrillSideways(), searcher)).isEqualTo(7);
+
+      verify(executor, atLeastOnce()).execute(any());
+    } finally {
+      executor.shutdown();
     }
   }
 }

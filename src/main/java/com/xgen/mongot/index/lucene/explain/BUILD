@@ -6,7 +6,10 @@ java_library(
         "ProfilingIndexSearcher.java",
     ],
     visibility = ["//visibility:public"],
-    exports = ["@maven//:org_apache_lucene_lucene_core"],
+    exports = [
+        "//src/main/java/com/xgen/mongot/index/lucene/searcher",
+        "@maven//:org_apache_lucene_lucene_core",
+    ],
     deps = [
         "//src/main/java/com/xgen/mongot/index/lucene/explain/explainers",
         "//src/main/java/com/xgen/mongot/index/lucene/explain/information",

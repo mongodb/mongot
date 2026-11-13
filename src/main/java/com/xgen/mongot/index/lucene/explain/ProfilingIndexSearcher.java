@@ -178,6 +178,12 @@ public class ProfilingIndexSearcher extends LuceneIndexSearcher {
     return rewritten;
   }
 
+  /** Keeps profiling: this searcher never uses Lucene's time limiting scorer. */
+  @Override
+  public LuceneIndexSearcher forDrillSideways() {
+    return this;
+  }
+
   @Override
   public <C extends Collector, T> T search(Query query, CollectorManager<C, T> collectorManager)
       throws IOException {

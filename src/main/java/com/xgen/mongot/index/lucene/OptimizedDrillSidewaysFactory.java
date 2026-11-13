@@ -89,7 +89,7 @@ class OptimizedDrillSidewaysFactory {
 
     // Return DrillSideways instance
     return new MongotDrillSideways(
-        searcher,
+        searcher.forDrillSideways(),
         LuceneFacetContext.FACETS_CONFIG,
         collector,
         facetContext,
