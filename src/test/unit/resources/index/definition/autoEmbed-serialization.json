@@ -1,0 +1,49 @@
+{
+  "tests": [
+    {
+      "description": "resolved defaults",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "numDimensions": 1024,
+        "similarity": "dotProduct",
+        "quantization": "float"
+      }
+    },
+    {
+      "description": "explicit settings",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "numDimensions": 256,
+        "similarity": "cosine",
+        "quantization": "scalar",
+        "hnswOptions": {
+          "maxEdges": 32,
+          "numEdgeCandidates": 200
+        }
+      }
+    },
+    {
+      "description": "flat indexing",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "numDimensions": 256,
+        "similarity": "euclidean",
+        "quantization": "float",
+        "indexingMethod": "flat"
+      }
+    },
+    {
+      "description": "custom model defaults",
+      "value": {
+        "model": "voyage-4-lite",
+        "modality": "text",
+        "numDimensions": 512,
+        "similarity": "cosine",
+        "quantization": "scalar"
+      }
+    }
+  ]
+}

@@ -1,0 +1,355 @@
+{
+  "valid": [
+    {
+      "description": "model defaults",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text"
+      }
+    },
+    {
+      "description": "explicit settings",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "numDimensions": 256,
+        "similarity": "cosine",
+        "quantization": "scalar",
+        "indexingMethod": "hnsw",
+        "hnswOptions": {
+          "maxEdges": 32,
+          "numEdgeCandidates": 200
+        }
+      }
+    },
+    {
+      "description": "flat indexing",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "numDimensions": 256,
+        "similarity": "euclidean",
+        "quantization": "float",
+        "indexingMethod": "flat"
+      }
+    },
+    {
+      "description": "minimum dimensions",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "numDimensions": 1
+      }
+    },
+    {
+      "description": "maximum dimensions",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "numDimensions": 8192
+      }
+    },
+    {
+      "description": "scalar default similarity",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "numDimensions": 256,
+        "quantization": "scalar"
+      }
+    },
+    {
+      "description": "binary default similarity",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "numDimensions": 256,
+        "quantization": "binary"
+      }
+    },
+    {
+      "description": "binaryNoRescore default similarity",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "numDimensions": 256,
+        "quantization": "binaryNoRescore"
+      }
+    },
+    {
+      "description": "null dimensions",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "numDimensions": null
+      }
+    },
+    {
+      "description": "double dimensions",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "numDimensions": 256.0
+      }
+    },
+    {
+      "description": "int64 dimensions",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "numDimensions": {
+          "$numberLong": "256"
+        }
+      }
+    },
+    {
+      "description": "custom model defaults",
+      "value": {
+        "model": "voyage-4-lite",
+        "modality": "text"
+      }
+    },
+    {
+      "description": "float default similarity",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "numDimensions": 256,
+        "quantization": "float"
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "description": "missing model",
+      "value": {
+        "modality": "text"
+      },
+      "errorMessageContains": "\"model\" is required"
+    },
+    {
+      "description": "null model",
+      "value": {
+        "model": null,
+        "modality": "text"
+      },
+      "errorMessageContains": "\"model\" is required"
+    },
+    {
+      "description": "non-string model",
+      "value": {
+        "model": 42,
+        "modality": "text"
+      },
+      "errorMessageContains": "\"model\" must be a string"
+    },
+    {
+      "description": "missing modality",
+      "value": {
+        "model": "voyage-3-large"
+      },
+      "errorMessageContains": "\"modality\" is required"
+    },
+    {
+      "description": "null modality",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": null
+      },
+      "errorMessageContains": "\"modality\" is required"
+    },
+    {
+      "description": "non-string modality",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": 42
+      },
+      "errorMessageContains": "\"modality\" must be a string"
+    },
+    {
+      "description": "uppercase model",
+      "value": {
+        "model": "Voyage-3-Large",
+        "modality": "text"
+      },
+      "errorMessageContains": "\"model\" must be lowercase"
+    },
+    {
+      "description": "unregistered model",
+      "value": {
+        "model": "unknown-model",
+        "modality": "text"
+      },
+      "errorMessageContains": "CanonicalModel: unknown-model not registered yet"
+    },
+    {
+      "description": "empty model",
+      "value": {
+        "model": "",
+        "modality": "text"
+      },
+      "errorMessageContains": "CanonicalModel:  not registered yet"
+    },
+    {
+      "description": "invalid modality image",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "image"
+      },
+      "errorMessageContains": "\"modality\" must be one of [text]"
+    },
+    {
+      "description": "invalid modality TEXT",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "TEXT"
+      },
+      "errorMessageContains": "\"modality\" must be one of [text]"
+    },
+    {
+      "description": "unknown option",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "unexpected": true
+      },
+      "errorMessageContains": "unrecognized field \"unexpected\""
+    },
+    {
+      "description": "explicit path",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "path": "content"
+      },
+      "errorMessageContains": "unrecognized field \"path\""
+    },
+    {
+      "description": "zero dimensions",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "numDimensions": 0
+      },
+      "errorMessageContains": "\"numDimensions\" must be within bounds [1..8192]"
+    },
+    {
+      "description": "negative dimensions",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "numDimensions": -1
+      },
+      "errorMessageContains": "\"numDimensions\" must be within bounds [1..8192]"
+    },
+    {
+      "description": "too large dimensions",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "numDimensions": 8193
+      },
+      "errorMessageContains": "\"numDimensions\" must be within bounds [1..8192]"
+    },
+    {
+      "description": "fractional dimensions",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "numDimensions": 1.5
+      },
+      "errorMessageContains": "\"numDimensions\" must be an integer"
+    },
+    {
+      "description": "string dimensions",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "numDimensions": "256"
+      },
+      "errorMessageContains": "\"numDimensions\" must be a integer"
+    },
+    {
+      "description": "invalid similarity",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "similarity": "invalid"
+      },
+      "errorMessageContains": "\"similarity\" must be one of"
+    },
+    {
+      "description": "invalid quantization",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "quantization": "invalid"
+      },
+      "errorMessageContains": "\"quantization\" must be one of"
+    },
+    {
+      "description": "invalid indexing method",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "indexingMethod": "invalid"
+      },
+      "errorMessageContains": "\"indexingMethod\" must be one of"
+    },
+    {
+      "description": "flat with hnsw options",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "indexingMethod": "flat",
+        "hnswOptions": {
+          "maxEdges": 32
+        }
+      },
+      "errorMessageContains": "hnswOptions is only supported"
+    },
+    {
+      "description": "invalid hnsw maxEdges",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "hnswOptions": {
+          "maxEdges": 0
+        }
+      },
+      "errorMessageContains": "\"hnswOptions.maxEdges\" must be within bounds [16..64]"
+    },
+    {
+      "description": "unknown hnsw option",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "hnswOptions": {
+          "unexpected": 1
+        }
+      },
+      "errorMessageContains": "unrecognized field \"unexpected\""
+    },
+    {
+      "description": "binary dimensions not multiple of eight",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "numDimensions": 255,
+        "quantization": "binary"
+      },
+      "errorMessageContains": "numDimensions must be a multiple of 8"
+    },
+    {
+      "description": "binaryNoRescore with cosine",
+      "value": {
+        "model": "voyage-3-large",
+        "modality": "text",
+        "numDimensions": 256,
+        "quantization": "binaryNoRescore",
+        "similarity": "cosine"
+      },
+      "errorMessageContains": "quantization 'binaryNoRescore' only supports 'euclidean' similarity, got 'cosine'"
+    }
+  ]
+}
