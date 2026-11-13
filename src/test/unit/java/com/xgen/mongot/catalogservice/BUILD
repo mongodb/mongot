@@ -11,6 +11,7 @@ mongot_java_unit_test_suite(
         "//src/main/java/com/xgen/mongot/index/status",
         "//src/main/java/com/xgen/mongot/index/synonym",
         "//src/main/java/com/xgen/mongot/metrics",
+        "//src/main/java/com/xgen/mongot/server/command/management/definition/common",
         "//src/main/java/com/xgen/mongot/util",
         "//src/main/java/com/xgen/mongot/util/bson/parser",
         "//src/main/java/com/xgen/mongot/util/concurrent",

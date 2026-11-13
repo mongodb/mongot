@@ -17,6 +17,8 @@ import java.util.Collections;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import org.bson.BsonBoolean;
+import org.bson.BsonDocument;
 import org.bson.types.ObjectId;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -55,6 +57,7 @@ public class DetailedIndexStatsTest {
       return TEST_SUITE.withExamples(
           simpleSearch(),
           simpleVector(),
+          simpleSearchWithUserDefinition(),
           simpleSearchWithEmptySynonymStatusMap(),
           simpleSearchWithSynonymStatusMap());
     }
@@ -62,6 +65,21 @@ public class DetailedIndexStatsTest {
     @Test
     public void runTest() throws Exception {
       TEST_SUITE.runTest(this.testSpec);
+    }
+
+    private static BsonDeserializationTestSuite.ValidSpec<IndexStatsEntry.DetailedIndexStats>
+        simpleSearchWithUserDefinition() {
+      return BsonDeserializationTestSuite.TestSpec.valid(
+          "search with user definition",
+          new IndexStatsEntry.DetailedIndexStats(
+              new IndexStatusP(
+                  IndexStatusP.StatusCode.INITIAL_SYNC,
+                  Optional.empty(),
+                  Optional.empty(),
+                  Optional.empty()),
+              createSearchIndexDef().toBson(),
+              Optional.of(createUserDefinition()),
+              Optional.empty()));
     }
 
     private static BsonDeserializationTestSuite.ValidSpec<IndexStatsEntry.DetailedIndexStats>
@@ -145,6 +163,7 @@ public class DetailedIndexStatsTest {
       return Arrays.asList(
           simpleSearch(),
           simpleVector(),
+          simpleSearchWithUserDefinition(),
           simpleSearchWithEmptySynonymStatusMap(),
           simpleSearchWithSynonymStatusMap());
     }
@@ -152,6 +171,21 @@ public class DetailedIndexStatsTest {
     @Test
     public void runTest() throws Exception {
       TEST_SUITE.runTest(this.testSpec);
+    }
+
+    private static BsonSerializationTestSuite.TestSpec<IndexStatsEntry.DetailedIndexStats>
+        simpleSearchWithUserDefinition() {
+      return BsonSerializationTestSuite.TestSpec.create(
+          "search with user definition",
+          new IndexStatsEntry.DetailedIndexStats(
+              new IndexStatusP(
+                  IndexStatusP.StatusCode.INITIAL_SYNC,
+                  Optional.empty(),
+                  Optional.empty(),
+                  Optional.empty()),
+              createSearchIndexDef().toBson(),
+              Optional.of(createUserDefinition()),
+              Optional.empty()));
     }
 
     private static BsonSerializationTestSuite.TestSpec<IndexStatsEntry.DetailedIndexStats>
@@ -214,6 +248,10 @@ public class DetailedIndexStatsTest {
                       "index2",
                       new SynonymDetailedStatus(SynonymStatus.INITIAL_SYNC, Optional.empty())))));
     }
+  }
+
+  private static BsonDocument createUserDefinition() {
+    return new BsonDocument("mappings", new BsonDocument("dynamic", new BsonBoolean(true)));
   }
 
   private static SearchIndexDefinition createSearchIndexDef() {

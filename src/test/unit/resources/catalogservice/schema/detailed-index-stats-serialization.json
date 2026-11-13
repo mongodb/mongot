@@ -1,6 +1,69 @@
 {
   "tests": [
     {
+      "description": "search with user definition",
+      "json": {
+        "status": {
+          "statusCode": "INITIAL_SYNC"
+        },
+        "definition": {
+          "indexID": {
+            "$oid": "695301d3bb11192ef11c42f6"
+          },
+          "name": "index",
+          "database": "database",
+          "lastObservedCollectionName": "collection",
+          "collectionUUID": {
+            "$binary": {
+              "base64": "62xAyvJeR+i0jAKgW2Slqg==",
+              "subType": "04"
+            }
+          },
+          "numPartitions": 1,
+          "mappings": {
+            "dynamic": true,
+            "fields": {}
+          },
+          "indexFeatureVersion": 0
+        },
+        "userDefinition": {
+          "mappings": {
+            "dynamic": true
+          }
+        }
+      },
+      "bson": {
+        "status": {
+          "statusCode": "INITIAL_SYNC"
+        },
+        "definition": {
+          "indexID": {
+            "$oid": "695301d3bb11192ef11c42f6"
+          },
+          "name": "index",
+          "database": "database",
+          "lastObservedCollectionName": "collection",
+          "collectionUUID": {
+            "$binary": {
+              "base64": "62xAyvJeR+i0jAKgW2Slqg==",
+              "subType": "04"
+            }
+          },
+          "numPartitions": 1,
+          "mappings": {
+            "dynamic": true,
+            "fields": {}
+          },
+          "indexFeatureVersion": 0
+        },
+        "userDefinition": {
+          "mappings": {
+            "dynamic": true
+          }
+        }
+      }
+    },
+    {
       "description": "simple search index",
       "json": {
         "status": {

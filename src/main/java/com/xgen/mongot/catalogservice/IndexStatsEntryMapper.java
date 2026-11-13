@@ -3,7 +3,9 @@ package com.xgen.mongot.catalogservice;
 import com.xgen.mongot.catalogservice.schema.IndexStatsEntry;
 import com.xgen.mongot.index.IndexDetailedStatus;
 import com.xgen.mongot.index.IndexInformation;
+import com.xgen.mongot.server.command.management.definition.common.UserIndexDefinitionMapper;
 import java.util.Optional;
+import org.bson.BsonDocument;
 import org.bson.types.ObjectId;
 
 /** Utility class to map {@link IndexInformation} into {@link IndexStatsEntry} objects. */
@@ -20,25 +22,21 @@ public class IndexStatsEntryMapper {
 
   private static IndexStatsEntry.DetailedIndexStats fromIndexDetailedStatus(
       IndexDetailedStatus indexDetailedStatus) {
+    BsonDocument userDefinition =
+        UserIndexDefinitionMapper.toExternal(indexDetailedStatus.definition()).toBson();
     return switch (indexDetailedStatus) {
-      case IndexDetailedStatus.Search search -> fromSearchIndexDetailedStatus(search);
-      case IndexDetailedStatus.Vector vector -> fromVectorIndexDetailedStatus(vector);
+      case IndexDetailedStatus.Search search ->
+          new IndexStatsEntry.DetailedIndexStats(
+              IndexStatusMapper.toPersisted(search.indexStatus()),
+              search.definition().toBson(),
+              Optional.of(userDefinition),
+              Optional.of(search.synonymStatusMap()));
+      case IndexDetailedStatus.Vector vector ->
+          new IndexStatsEntry.DetailedIndexStats(
+              IndexStatusMapper.toPersisted(vector.indexStatus()),
+              vector.definition().toBson(),
+              Optional.of(userDefinition),
+              Optional.empty());
     };
-  }
-
-  private static IndexStatsEntry.DetailedIndexStats fromSearchIndexDetailedStatus(
-      IndexDetailedStatus.Search indexDetailedStatus) {
-    return new IndexStatsEntry.DetailedIndexStats(
-        IndexStatusMapper.toPersisted(indexDetailedStatus.indexStatus()),
-        indexDetailedStatus.definition(),
-        Optional.of(indexDetailedStatus.synonymStatusMap()));
-  }
-
-  private static IndexStatsEntry.DetailedIndexStats fromVectorIndexDetailedStatus(
-      IndexDetailedStatus.Vector indexDetailedStatus) {
-    return new IndexStatsEntry.DetailedIndexStats(
-        IndexStatusMapper.toPersisted(indexDetailedStatus.indexStatus()),
-        indexDetailedStatus.definition(),
-        Optional.empty());
   }
 }

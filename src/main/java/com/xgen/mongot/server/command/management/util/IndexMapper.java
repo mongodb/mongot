@@ -6,18 +6,17 @@ import com.google.common.base.CaseFormat;
 import com.xgen.mongot.index.definition.IndexDefinition;
 import com.xgen.mongot.index.definition.SearchIndexCapabilities;
 import com.xgen.mongot.index.definition.SearchIndexDefinition;
-import com.xgen.mongot.index.definition.StoredSourceDefinition;
 import com.xgen.mongot.index.definition.VectorIndexCapabilities;
 import com.xgen.mongot.index.definition.VectorIndexDefinition;
 import com.xgen.mongot.index.definition.ViewDefinition;
 import com.xgen.mongot.index.status.IndexStatus.StatusCode;
 import com.xgen.mongot.index.status.SynonymStatus;
 import com.xgen.mongot.server.command.management.definition.common.UserIndexDefinition;
+import com.xgen.mongot.server.command.management.definition.common.UserIndexDefinitionMapper;
 import com.xgen.mongot.server.command.management.definition.common.UserSearchIndexDefinition;
 import com.xgen.mongot.server.command.management.definition.common.UserVectorIndexDefinition;
 import com.xgen.mongot.util.Enums;
 import java.time.Instant;
-import java.util.Collections;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.function.Function;
@@ -101,26 +100,7 @@ public class IndexMapper {
   }
 
   public static UserIndexDefinition toExternal(IndexDefinition index) {
-    return switch (index) {
-      case SearchIndexDefinition search ->
-          new UserSearchIndexDefinition(
-              search.getAnalyzerName(),
-              search.getSearchAnalyzerName(),
-              search.getMappings(),
-              omitDefault(search.getAnalyzers(), Collections.emptyList()),
-              omitDefault(search.getStoredSource(), StoredSourceDefinition.defaultValue()),
-              search.getTypeSets(),
-              search.getSort(),
-              search.getSynonyms(),
-              search.getNumPartitions());
-      case VectorIndexDefinition vector ->
-          new UserVectorIndexDefinition(
-              vector.getFields(),
-              vector.getNumPartitions(),
-              omitDefault(vector.getStoredSource(), StoredSourceDefinition.defaultValue()),
-              vector.getNestedRoot(),
-              vector.getIndexNamespace());
-    };
+    return UserIndexDefinitionMapper.toExternal(index);
   }
 
   public static int toIndexPriority(StatusCode statusCode) {
@@ -198,14 +178,6 @@ public class IndexMapper {
 
   public static String toExternalType(IndexDefinition.Type type) {
     return Enums.convertNameTo(CaseFormat.LOWER_CAMEL, type);
-  }
-
-  private static <T> Optional<T> omitDefault(T actual, T defaultValue) {
-    if (actual.equals(defaultValue)) {
-      return Optional.empty();
-    } else {
-      return Optional.of(actual);
-    }
   }
 
   /** Two indexes definitions are equivalent if all properties except ID are equal. */

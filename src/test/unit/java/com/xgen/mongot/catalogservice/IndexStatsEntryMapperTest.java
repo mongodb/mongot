@@ -14,6 +14,7 @@ import com.xgen.mongot.index.status.IndexStatus;
 import com.xgen.mongot.index.status.SynonymStatus;
 import com.xgen.mongot.index.synonym.SynonymDetailedStatus;
 import com.xgen.mongot.index.version.Generation;
+import com.xgen.mongot.server.command.management.definition.common.UserIndexDefinitionMapper;
 import com.xgen.testing.mongot.index.definition.DocumentFieldDefinitionBuilder;
 import com.xgen.testing.mongot.index.definition.SearchIndexDefinitionBuilder;
 import com.xgen.testing.mongot.index.definition.VectorIndexDefinitionBuilder;
@@ -147,6 +148,70 @@ public class IndexStatsEntryMapperTest {
     assertTrue(result.stagedIndex().get().synonymDetailedStatusMap().isPresent());
     assertEquals(
         stagedSynonymStatusMap, result.stagedIndex().get().synonymDetailedStatusMap().get());
+  }
+
+  @Test
+  public void testFromIndexStatsEntry_userDefinitionMappedPerGeneration() {
+    var mainDef =
+        SearchIndexDefinitionBuilder.builder()
+            .indexId(INDEX_ID)
+            .name("searchIndex")
+            .database("testDb")
+            .lastObservedCollectionName("testColl")
+            .collectionUuid(COLLECTION_UUID)
+            .mappings(DocumentFieldDefinitionBuilder.builder().dynamic(true).build())
+            .analyzerName("lucene.standard")
+            .build();
+
+    var stagedDef =
+        SearchIndexDefinitionBuilder.builder()
+            .indexId(INDEX_ID)
+            .name("searchIndex")
+            .database("testDb")
+            .lastObservedCollectionName("testColl")
+            .collectionUuid(COLLECTION_UUID)
+            .mappings(DocumentFieldDefinitionBuilder.builder().dynamic(true).build())
+            .analyzerName("lucene.simple")
+            .build();
+
+    var mainIndexStatus =
+        new IndexDetailedStatus.Search(
+            Collections.emptyMap(),
+            mainDef,
+            List.of(),
+            new IndexStatus(IndexStatus.StatusCode.STEADY),
+            Generation.CURRENT.generationId(INDEX_ID),
+            Optional.empty());
+
+    var stagedIndexStatus =
+        new IndexDetailedStatus.Search(
+            Collections.emptyMap(),
+            stagedDef,
+            List.of(),
+            new IndexStatus(IndexStatus.StatusCode.INITIAL_SYNC),
+            Generation.CURRENT.generationId(INDEX_ID),
+            Optional.empty());
+
+    var indexInfo =
+        new IndexInformation.Search(
+            mainDef,
+            new IndexStatus(IndexStatus.StatusCode.STEADY),
+            Collections.emptyList(),
+            new AggregatedIndexMetrics(100L, 200L, new BsonTimestamp(1L), 50L, 0L),
+            Optional.of(mainIndexStatus),
+            Optional.of(stagedIndexStatus),
+            Collections.emptyMap());
+
+    IndexStatsEntry result = IndexStatsEntryMapper.fromIndexInformation(indexInfo, SERVER_ID);
+
+    assertTrue(result.mainIndex().isPresent());
+    assertEquals(
+        Optional.of(UserIndexDefinitionMapper.toExternal(mainDef).toBson()),
+        result.mainIndex().get().userDefinition());
+    assertTrue(result.stagedIndex().isPresent());
+    assertEquals(
+        Optional.of(UserIndexDefinitionMapper.toExternal(stagedDef).toBson()),
+        result.stagedIndex().get().userDefinition());
   }
 
   @Test

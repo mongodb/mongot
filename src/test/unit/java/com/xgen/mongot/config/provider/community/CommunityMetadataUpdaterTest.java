@@ -37,6 +37,7 @@ import com.xgen.mongot.index.definition.VectorIndexDefinition;
 import com.xgen.mongot.index.definition.ViewDefinition;
 import com.xgen.mongot.index.status.IndexStatus;
 import com.xgen.mongot.index.version.Generation;
+import com.xgen.mongot.server.command.management.definition.common.UserIndexDefinitionMapper;
 import com.xgen.mongot.util.mongodb.CheckedMongoException;
 import com.xgen.mongot.util.mongodb.MongoDbMetadataClient;
 import com.xgen.testing.mongot.index.definition.SearchIndexDefinitionBuilder;
@@ -427,6 +428,10 @@ public class CommunityMetadataUpdaterTest {
     assertEquals(this.serverInfo.id(), entry.key().serverId());
     assertEquals(indexId, entry.key().indexId());
     assertEquals(IndexDefinition.Type.SEARCH, entry.type());
+    assertTrue(entry.mainIndex().isPresent());
+    assertEquals(
+        Optional.of(UserIndexDefinitionMapper.toExternal(searchDef).toBson()),
+        entry.mainIndex().get().userDefinition());
   }
 
   @Test
@@ -453,6 +458,10 @@ public class CommunityMetadataUpdaterTest {
     assertEquals(this.serverInfo.id(), entry.key().serverId());
     assertEquals(indexId, entry.key().indexId());
     assertEquals(IndexDefinition.Type.VECTOR_SEARCH, entry.type());
+    assertTrue(entry.mainIndex().isPresent());
+    assertEquals(
+        Optional.of(UserIndexDefinitionMapper.toExternal(vectorDef).toBson()),
+        entry.mainIndex().get().userDefinition());
   }
 
   @Test

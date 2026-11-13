@@ -70,6 +70,7 @@ java_test_suite(
         "//src/main/java/com/xgen/mongot/metrics",
         "//src/main/java/com/xgen/mongot/replication/mongodb/common",
         "//src/main/java/com/xgen/mongot/server",
+        "//src/main/java/com/xgen/mongot/server/command/management/definition/common",
         "//src/main/java/com/xgen/mongot/server/executors",
         "//src/main/java/com/xgen/mongot/trace",
         "//src/main/java/com/xgen/mongot/util",

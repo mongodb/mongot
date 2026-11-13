@@ -569,6 +569,7 @@ public class AicListSearchIndexesCommandTest {
                         Optional.empty(),
                         Optional.empty()),
                     indexDefinition.toBson(),
+                    Optional.empty(),
                     Optional.empty())),
             Optional.empty());
 
@@ -586,6 +587,7 @@ public class AicListSearchIndexesCommandTest {
                         Optional.empty(),
                         Optional.empty()),
                     unparsableDefinition,
+                    Optional.empty(),
                     Optional.empty())),
             Optional.empty());
 
@@ -625,6 +627,7 @@ public class AicListSearchIndexesCommandTest {
                 Optional.empty(),
                 Optional.empty()),
             unparsableDefinition,
+            Optional.empty(),
             Optional.empty());
     var indexStats =
         new IndexStatsEntry(

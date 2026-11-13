@@ -156,6 +156,7 @@ public record IndexStatsEntry(
   public record DetailedIndexStats(
       IndexStatusP status,
       BsonDocument definition,
+      Optional<BsonDocument> userDefinition,
       Optional<Map<String, SynonymDetailedStatus>> synonymDetailedStatusMap)
       implements DocumentEncodable {
 
@@ -164,7 +165,7 @@ public record IndexStatsEntry(
         IndexStatusP status,
         IndexDefinition definition,
         Optional<Map<String, SynonymDetailedStatus>> synonymDetailedStatusMap) {
-      this(status, definition.toBson(), synonymDetailedStatusMap);
+      this(status, definition.toBson(), Optional.empty(), synonymDetailedStatusMap);
     }
 
     static class Fields {
@@ -176,6 +177,11 @@ public record IndexStatsEntry(
 
       static final Field.Required<BsonDocument> INDEX_DEFINITION =
           Field.builder("definition").documentField().required();
+
+      // The user-facing form of the definition, kept as a plain document so it stays readable
+      // when the typed definition cannot be parsed.
+      static final Field.Optional<BsonDocument> USER_DEFINITION =
+          Field.builder("userDefinition").documentField().optional().noDefault();
 
       static final Field.Optional<Map<String, SynonymDetailedStatus>> SYNONYM_DETAILED_STATUS_MAP =
           Field.builder("synonymDetailedStatusMap")
@@ -192,6 +198,7 @@ public record IndexStatsEntry(
       return new DetailedIndexStats(
           parser.getField(Fields.INDEX_STATUS).unwrap(),
           parser.getField(Fields.INDEX_DEFINITION).unwrap(),
+          parser.getField(Fields.USER_DEFINITION).unwrap(),
           parser.getField(Fields.SYNONYM_DETAILED_STATUS_MAP).unwrap());
     }
 
@@ -200,6 +207,7 @@ public record IndexStatsEntry(
       return BsonDocumentBuilder.builder()
           .field(Fields.INDEX_STATUS, this.status)
           .field(Fields.INDEX_DEFINITION, this.definition)
+          .field(Fields.USER_DEFINITION, this.userDefinition)
           .field(Fields.SYNONYM_DETAILED_STATUS_MAP, this.synonymDetailedStatusMap)
           .build();
     }
@@ -212,12 +220,14 @@ public record IndexStatsEntry(
       DetailedIndexStats entry = (DetailedIndexStats) o;
       return Objects.equals(this.status, entry.status)
           && Objects.equals(this.definition, entry.definition)
+          && Objects.equals(this.userDefinition, entry.userDefinition)
           && Objects.equals(this.synonymDetailedStatusMap, entry.synonymDetailedStatusMap);
     }
 
     @Override
     public int hashCode() {
-      return Objects.hash(this.status, this.definition, this.synonymDetailedStatusMap);
+      return Objects.hash(
+          this.status, this.definition, this.userDefinition, this.synonymDetailedStatusMap);
     }
   }
 }

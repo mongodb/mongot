@@ -7,6 +7,7 @@ java_library(
         "NamedSearchIndex.java",
         "NamedSearchIndexId.java",
         "UserIndexDefinition.java",
+        "UserIndexDefinitionMapper.java",
         "UserSearchIndexDefinition.java",
         "UserVectorIndexDefinition.java",
         "UserViewDefinition.java",
