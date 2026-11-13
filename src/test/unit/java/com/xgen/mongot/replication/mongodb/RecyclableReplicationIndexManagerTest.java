@@ -1564,6 +1564,33 @@ public class RecyclableReplicationIndexManagerTest {
   }
 
   @Test
+  public void periodicRefresh_droppedMarker_leavesSteadyAndRejectsPromotion() {
+    var dropped =
+        IndexCommitUserData.createFromIndexStateInfo(
+            IndexStateInfo.create(
+                IndexStatus.StatusCode.DOES_NOT_EXIST, IndexStatus.Reason.INDEX_DROPPED));
+    FollowerIndex index = followerIndex(steadyCommitData(), dropped);
+    var factory = mockWrappedFactory();
+    var rrim =
+        RecyclableReplicationIndexManager.createForTesting(
+            factory,
+            index.index,
+            FeatureFlags.withDefaults()
+                .disable(Feature.SHUT_DOWN_REPLICATION_WHEN_COLLECTION_NOT_FOUND)
+                .build(),
+            mockIndexGeneration(MOCK_INDEX_DEFINITION_GENERATION));
+    assertThat(index.status()).isEqualTo(IndexStatus.steady());
+
+    rrim.triggerReconcileTick();
+    rrim.onLeaderStatusChange(LeaderStatus.LEADER);
+
+    assertThat(index.status())
+        .isEqualTo(IndexStatus.doesNotExist(IndexStatus.Reason.INDEX_DROPPED));
+    assertThat(rrim.getState()).isEqualTo(IndexManager.State.SHUT_DOWN);
+    verify(factory, never()).get();
+  }
+
+  @Test
   public void periodicRefresh_whenCommittedDataUnchanged_doesNotRepublish() {
     FollowerIndex index = followerIndex(steadyCommitData());
     var rrim = createFollowerManager(index, FeatureFlags.getDefault());
