@@ -360,6 +360,18 @@ public class SchedulerQueueTest {
   }
 
   @Test
+  public void testBatchesMustBeAddedInSequenceOrderByDefault() {
+    SchedulerQueue<IndexingSchedulerBatch> queue = new SchedulerQueue<>(this.metricsFactory);
+    GenerationId genId = new GenerationId(new ObjectId(), Generation.CURRENT);
+    IndexingSchedulerBatch earlier = schedulerBatch(genId, Optional.of(new ObjectId()));
+    IndexingSchedulerBatch later = schedulerBatch(genId, Optional.of(new ObjectId()));
+
+    queue.add(later);
+
+    Assert.assertThrows(IllegalStateException.class, () -> queue.add(earlier));
+  }
+
+  @Test
   public void testQueueReturnsCompletedFutureAfterCancelWhenInFlightBatchSucceeds()
       throws InterruptedException {
     SchedulerQueue<IndexingSchedulerBatch> queue = new SchedulerQueue<>(this.metricsFactory);

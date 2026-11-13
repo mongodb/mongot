@@ -43,7 +43,8 @@ import org.slf4j.LoggerFactory;
  * be stopped by removing the {@link IndexBatches} from the map and not re-adding it to the
  * batchQueue.
  */
-public class SchedulerQueue<T extends SchedulerQueue.SchedulerBatch> {
+public class SchedulerQueue<T extends SchedulerQueue.SchedulerBatch>
+    implements SchedulerWorkQueue<T> {
 
   static final AtomicLong batchCounter = new AtomicLong(0);
   private static final Logger LOG = LoggerFactory.getLogger(SchedulerQueue.class);
@@ -122,12 +123,26 @@ public class SchedulerQueue<T extends SchedulerQueue.SchedulerBatch> {
   private final AtomicLong queuedBatchesTotal;
   private final AtomicLong queuedEventsTotal;
 
+  /**
+   * Whether batches of an index must be added in increasing sequence number order. True except for
+   * {@link ConcurrentBatchSchedulerQueue}, whose producers add batches of one index from several
+   * threads after the batches were built.
+   */
+  private final boolean requireIncreasingSequence;
+
   SchedulerQueue(CommonReplicationConfig.Type type, MetricsFactory metricsFactory) {
-    this(new PriorityBlockingQueue<>(), type, metricsFactory);
+    this(type, metricsFactory, true);
+  }
+
+  SchedulerQueue(
+      CommonReplicationConfig.Type type,
+      MetricsFactory metricsFactory,
+      boolean requireIncreasingSequence) {
+    this(new PriorityBlockingQueue<>(), type, metricsFactory, requireIncreasingSequence);
   }
 
   SchedulerQueue(MetricsFactory metricsFactory) {
-    this(new PriorityBlockingQueue<>(), CommonReplicationConfig.Type.DEFAULT, metricsFactory);
+    this(new PriorityBlockingQueue<>(), CommonReplicationConfig.Type.DEFAULT, metricsFactory, true);
   }
 
   @VisibleForTesting
@@ -135,6 +150,15 @@ public class SchedulerQueue<T extends SchedulerQueue.SchedulerBatch> {
       PriorityBlockingQueue<IndexBatches<T>> batchQueue,
       CommonReplicationConfig.Type type,
       MetricsFactory metricsFactory) {
+    this(batchQueue, type, metricsFactory, true);
+  }
+
+  private SchedulerQueue(
+      PriorityBlockingQueue<IndexBatches<T>> batchQueue,
+      CommonReplicationConfig.Type type,
+      MetricsFactory metricsFactory,
+      boolean requireIncreasingSequence) {
+    this.requireIncreasingSequence = requireIncreasingSequence;
     this.batchQueue = batchQueue;
     this.indexBatchesMap = new HashMap<>();
     this.inFlightBatchesMap = new HashMap<>();
@@ -145,13 +169,28 @@ public class SchedulerQueue<T extends SchedulerQueue.SchedulerBatch> {
     this.failedIndexingAttempts = new WeakHashMap<>();
   }
 
+  private void recordQueued(SchedulerBatch batch) {
+    this.queuedBatchesTotal.incrementAndGet();
+    this.queuedEventsTotal.getAndAdd(batch.size());
+  }
+
+  /**
+   * Removes a batch from the queued-batches and queued-events gauges. Also used by {@link
+   * ConcurrentBatchSchedulerQueue} when a concurrent batch finishes.
+   */
+  void recordDequeued(SchedulerBatch batch) {
+    this.queuedBatchesTotal.decrementAndGet();
+    this.queuedEventsTotal.getAndAdd(-batch.size());
+  }
+
   /**
    * Adds a batch to the queue in it's corresponding {@link IndexBatches} object, behind any other
    * batches previously enqueued for this index.
    *
    * @param batch to be added to the queue
    */
-  synchronized void add(T batch) {
+  @Override
+  public synchronized void add(T batch) {
     // prevent the batch from adding into the batchQueue if there's exception processing other
     // batches of the same index attempt
     if (batch.attemptId.isPresent()
@@ -166,13 +205,12 @@ public class SchedulerQueue<T extends SchedulerQueue.SchedulerBatch> {
     }
 
     // update metrics when batch is enqueued.
-    this.queuedBatchesTotal.incrementAndGet();
-    this.queuedEventsTotal.getAndAdd(batch.size());
+    recordQueued(batch);
 
     if (this.indexBatchesMap.containsKey(batch.generationId)) {
       this.indexBatchesMap.get(batch.generationId).add(batch);
     } else {
-      IndexBatches<T> batches = new IndexBatches<>(batch);
+      IndexBatches<T> batches = new IndexBatches<>(batch, this.requireIncreasingSequence);
       this.indexBatchesMap.put(batch.generationId, batches);
       this.batchQueue.offer(batches);
     }
@@ -186,7 +224,8 @@ public class SchedulerQueue<T extends SchedulerQueue.SchedulerBatch> {
    * @return the next batch to be processed from the queue.
    * @throws InterruptedException if interrupted while waiting
    */
-  T remove() throws InterruptedException {
+  @Override
+  public T remove() throws InterruptedException {
     IndexBatches<T> nextBatches = this.batchQueue.take();
     synchronized (this) {
       if (nextBatches.next().isPresent()) {
@@ -217,11 +256,20 @@ public class SchedulerQueue<T extends SchedulerQueue.SchedulerBatch> {
    *
    * @param batch to be finalized
    */
-  synchronized void finalizeBatch(T batch) {
+  @Override
+  public synchronized void finalizeBatch(T batch) {
     // update metrics when batch is dequeued.
-    this.queuedBatchesTotal.decrementAndGet();
-    this.queuedEventsTotal.getAndAdd(-batch.size());
+    recordDequeued(batch);
+    removeBatchAndRequeueIndex(batch);
+  }
 
+  /**
+   * Takes the dispatched batch out of its index's queue and puts the index back in line, so its
+   * next batch can be dispatched. This is what {@link #finalizeBatch} does apart from the queued
+   * gauges, which this leaves counting the batch. Used by {@link ConcurrentBatchSchedulerQueue},
+   * which lets the next batch run while {@code batch} still does.
+   */
+  synchronized void removeBatchAndRequeueIndex(T batch) {
     GenerationId generationId = batch.generationId;
     this.inFlightBatchesMap.remove(generationId);
 
@@ -262,7 +310,8 @@ public class SchedulerQueue<T extends SchedulerQueue.SchedulerBatch> {
    * @param generationId of the index to cancel processing for
    * @param reason for the cancellation
    */
-  synchronized CompletableFuture<Void> cancel(
+  @Override
+  public synchronized CompletableFuture<Void> cancel(
       GenerationId generationId, Optional<ObjectId> attemptId, Throwable reason) {
     // Add the attempt id to failedIndexingAttempts
     attemptId.ifPresent(
@@ -302,11 +351,7 @@ public class SchedulerQueue<T extends SchedulerQueue.SchedulerBatch> {
 
   void updateMetricsForCancelBatches(IndexBatches<T> indexBatches) {
     synchronized (indexBatches) {
-      indexBatches.batches.forEach(
-          batch -> {
-            this.queuedBatchesTotal.decrementAndGet();
-            this.queuedEventsTotal.getAndAdd(-batch.size());
-          });
+      indexBatches.batches.forEach(this::recordDequeued);
     }
   }
 
@@ -317,15 +362,27 @@ public class SchedulerQueue<T extends SchedulerQueue.SchedulerBatch> {
   }
 
   /** Returns true if the queue has no work in it. */
-  synchronized boolean isEmpty() {
+  @Override
+  public synchronized boolean isEmpty() {
     return this.indexBatchesMap.isEmpty();
   }
 
   /** Returns true if the queue contains a batch for the given generationId. */
   @TestOnly
   @VisibleForTesting
-  synchronized boolean contains(GenerationId generationId) {
+  @Override
+  public synchronized boolean contains(GenerationId generationId) {
     return this.indexBatchesMap.containsKey(generationId);
+  }
+
+  /**
+   * Returns the first batch of the index that has not been finalized, which is the one running if
+   * any. Used by {@link ConcurrentBatchSchedulerQueue} to check what an index holds before adding
+   * to it.
+   */
+  synchronized Optional<T> peekHead(GenerationId generationId) {
+    IndexBatches<T> indexBatches = this.indexBatchesMap.get(generationId);
+    return indexBatches == null ? Optional.empty() : indexBatches.next();
   }
 
   @TestOnly
@@ -349,17 +406,23 @@ public class SchedulerQueue<T extends SchedulerQueue.SchedulerBatch> {
     @GuardedBy("this")
     private final Queue<T> batches = new LinkedList<>();
 
-    IndexBatches(T batch) {
+    private final boolean requireIncreasingSequence;
+
+    IndexBatches(T batch, boolean requireIncreasingSequence) {
       this.batches.add(batch);
       this.priority = batch.priority;
       this.currentSequence = batch.sequenceNumber;
+      this.requireIncreasingSequence = requireIncreasingSequence;
     }
 
     synchronized void add(T batch) {
       checkState(batch.priority == this.priority, "batch has mismatched priority");
-      checkState(
-          batch.sequenceNumber > this.currentSequence,
-          "batch cannot be added to IndexBatches with a lower sequence number than already added.");
+      if (this.requireIncreasingSequence) {
+        checkState(
+            batch.sequenceNumber > this.currentSequence,
+            "batch cannot be added to IndexBatches with a lower sequence number than already "
+                + "added.");
+      }
       this.batches.add(batch);
       if (this.batches.size() == 1) {
         this.currentSequence = batch.sequenceNumber;
