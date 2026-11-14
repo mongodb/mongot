@@ -32,6 +32,8 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import org.bson.BsonArray;
+import org.bson.BsonBinary;
 import org.bson.BsonDocument;
 import org.bson.BsonInt32;
 import org.bson.BsonString;
@@ -864,29 +866,61 @@ public class PartitionedChangeStreamClientTest {
   }
 
   @Test
-  public void resume_copiesTokensAtOwnershipBoundaries() throws Exception {
-    var restartToken = ChangeStreamUtils.invalidateResumeToken(new BsonTimestamp(100, 0));
-    var expectedRestartToken = restartToken.clone();
-    var firstToken = ChangeStreamUtils.resumeToken(new BsonTimestamp(101, 0));
-    var secondToken = ChangeStreamUtils.resumeToken(new BsonTimestamp(102, 0));
-    var readers = List.of(reader(batch(firstToken)), reader(batch(secondToken)));
-    try (var client =
-        PartitionedChangeStreamClient.resume(
-            2,
-            restartToken,
-            this.mongoClient,
-            (mongo, partition, start) -> {
-              restartToken.clear();
-              return readers.get(partition.partitionId());
-            },
-            Runnable::run,
-            SteadyStateException::wrapIfThrows)) {
-      var first = client.getNext();
-      assertThat(first.getPostBatchResumeToken()).isEqualTo(expectedRestartToken);
+  public void getNext_readerProgress_preservesRestartAndPreviousCheckpoints() throws Exception {
+    var restartToken = token(0);
+    var firstToken = token(10);
+    var readers = List.of(reader(batch(firstToken), batch(30)), reader(batch(20), batch(40)));
+    try (var client = resumedClient(restartToken, readers, Runnable::run)) {
+      var initial = client.getNext().getPostBatchResumeToken();
+      var previous = client.getNext().getPostBatchResumeToken();
 
-      first.getPostBatchResumeToken().clear();
+      assertThat(client.getNext().getPostBatchResumeToken()).isEqualTo(token(20));
+      assertThat(client.getNext().getPostBatchResumeToken()).isEqualTo(token(30));
 
-      assertThat(client.getNext().getPostBatchResumeToken()).isEqualTo(firstToken);
+      assertThat(restartToken).isEqualTo(token(0));
+      assertThat(initial).isEqualTo(token(0));
+      assertThat(firstToken).isEqualTo(token(10));
+      assertThat(previous).isEqualTo(token(10));
+    }
+  }
+
+  @Test
+  public void getNext_extraTokenFields_preservesContentsAsReadersAdvance() throws Exception {
+    var sourceToken =
+        token(10)
+            .append("_typeBits", new BsonBinary(new byte[] {1, 2}))
+            .append("extra", new BsonDocument("array", new BsonArray(List.of(new BsonInt32(3)))));
+    var expectedToken = sourceToken.clone();
+    var readers = List.of(reader(batch(sourceToken), batch(30)), reader(batch(20)));
+    try (var client = resumedClient(sourceToken, readers, Runnable::run)) {
+      var initial = client.getNext().getPostBatchResumeToken();
+      var previous = client.getNext().getPostBatchResumeToken();
+
+      assertThat(client.getNext().getPostBatchResumeToken()).isEqualTo(token(20));
+
+      assertThat(sourceToken).isEqualTo(expectedToken);
+      assertThat(initial).isEqualTo(expectedToken);
+      assertThat(previous).isEqualTo(expectedToken);
+    }
+  }
+
+  @Test
+  public void getNext_rawTokens_preservesContentsAsReadersAdvance() throws Exception {
+    var restartToken = new RawBsonDocument(token(10), new BsonDocumentCodec());
+    var firstToken = new RawBsonDocument(token(20), new BsonDocumentCodec());
+    var readers = List.of(reader(batch(firstToken), batch(40)), reader(batch(30)));
+    try (var client = resumedClient(restartToken, readers, Runnable::run)) {
+      var initial = client.getNext().getPostBatchResumeToken();
+      var previous = client.getNext().getPostBatchResumeToken();
+
+      assertThat(client.getNext().getPostBatchResumeToken()).isEqualTo(token(30));
+
+      assertThat(restartToken).isEqualTo(token(10));
+      assertThat(initial).isInstanceOf(RawBsonDocument.class);
+      assertThat(initial).isEqualTo(token(10));
+      assertThat(firstToken).isEqualTo(token(20));
+      assertThat(previous).isInstanceOf(RawBsonDocument.class);
+      assertThat(previous).isEqualTo(token(20));
     }
   }
 

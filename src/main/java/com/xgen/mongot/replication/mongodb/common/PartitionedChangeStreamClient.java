@@ -42,6 +42,9 @@ import org.slf4j.LoggerFactory;
  * advance independently. Reader creation must apply the partition filter and reassemble split
  * events before delivery.
  *
+ * <p>Resume tokens are shared without copying. Callers and readers must treat the supplied restart
+ * token and all returned batch tokens as read-only.
+ *
  * <p>This client does not track confirmed indexing progress. Each reader stops at its first
  * lifecycle batch and retains that batch while other readers catch up. Once all readers stop, their
  * remaining documents are returned with the minimum safe checkpoint before a single copy of the
@@ -133,7 +136,6 @@ public class PartitionedChangeStreamClient<E extends Exception>
           try {
             checkArg(partitionCount > 0, "partitionCount must be positive");
             BsonTimestamp start = ResumeTokenUtils.opTimeFromResumeToken(resumeToken);
-            BsonDocument restartToken = resumeToken.clone();
             for (int id = 0; id < partitionCount; id++) {
               clients.add(
                   readerFactory.create(
@@ -143,7 +145,7 @@ public class PartitionedChangeStreamClient<E extends Exception>
                 clients,
                 executor,
                 exceptionWrapper,
-                restartToken,
+                resumeToken,
                 start,
                 DEFAULT_MAX_OPTIME_GAP,
                 metricsFactory);
@@ -375,8 +377,7 @@ public class PartitionedChangeStreamClient<E extends Exception>
     return this.readers.stream()
         .map(Reader::resumeTokenOfNonLifecycleBatch)
         .min(ResumeTokenUtils.BY_STREAM_POSITION)
-        .orElseThrow()
-        .clone();
+        .orElseThrow();
   }
 
   // Replace only the outgoing checkpoint. It will always preserve the batch contents and
