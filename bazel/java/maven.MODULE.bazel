@@ -137,6 +137,14 @@ maven.install(
         # exhaust resources). Pulled transitively via azure-core / reactor-netty; keep
         # aligned with the reactor-test version below.
         "io.projectreactor:reactor-core:3.8.7",
+        # Force ASM to 9.11 to address CVE-2026-110257 (unbounded allocation in
+        # ClassReader.readBootstrapMethodsAttribute). Pulled transitively via spotbugs,
+        # truth, accessors-smart and lucene-expressions; keep all ASM artifacts aligned.
+        "org.ow2.asm:asm:9.11",
+        "org.ow2.asm:asm-analysis:9.11",
+        "org.ow2.asm:asm-commons:9.11",
+        "org.ow2.asm:asm-tree:9.11",
+        "org.ow2.asm:asm-util:9.11",
         # OSHI 7.x switched to jna-platform-jpms, removing the transitive driver for jna-platform;
         # pin explicitly to hold the pre-existing version
         "net.java.dev.jna:jna-platform:5.17.0",
