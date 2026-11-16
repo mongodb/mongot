@@ -146,7 +146,11 @@ public enum Feature {
   // last 30 minutes resyncs the index (the current index keeps serving queries) instead of
   // resuming. The conversion time is kept in memory only, so a restart in that window is missed.
   RESYNC_ON_RENAME_AFTER_MISSING_FULL_DOCUMENT(
-      "resyncOnRenameAfterMissingFullDocument", State.DISABLED);
+      "resyncOnRenameAfterMissingFullDocument", State.DISABLED),
+  // Uses a dedicated thread pool for snapshotter downloads instead of reusing the index
+  // initialization thread pool.
+  USE_DEDICATED_SNAPSHOTTER_DOWNLOAD_THREAD_POOL(
+      "useDedicatedSnapshotterDownloadThreadPool", State.DISABLED);
 
   private final String name;
   private final State defaultState;

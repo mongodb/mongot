@@ -76,7 +76,8 @@
         "aeResyncHashJoin": true,
         "oidcAuth": true,
         "forceDisableSourceCollectionCountUpdater": true,
-        "resyncOnRenameAfterMissingFullDocument": true
+        "resyncOnRenameAfterMissingFullDocument": true,
+        "useDedicatedSnapshotterDownloadThreadPool": true
       }
     },
     {
@@ -138,7 +139,8 @@
         "aeResyncHashJoin": false,
         "oidcAuth": false,
         "forceDisableSourceCollectionCountUpdater": false,
-        "resyncOnRenameAfterMissingFullDocument": false
+        "resyncOnRenameAfterMissingFullDocument": false,
+        "useDedicatedSnapshotterDownloadThreadPool": false
       }
     }
   ],

@@ -3,6 +3,7 @@
     {
       "description": "default",
       "value": {
+        "useDedicatedSnapshotterDownloadThreadPool": false,
         "enableStaleStateTransition": false,
         "retainFailedIndexDataOnDisk": false,
         "retainFailedInitialSyncDataOnDisk": false,
@@ -66,6 +67,7 @@
     {
       "description": "query features enabled",
       "value": {
+        "useDedicatedSnapshotterDownloadThreadPool": false,
         "enableStaleStateTransition": false,
         "retainFailedIndexDataOnDisk": false,
         "retainFailedInitialSyncDataOnDisk": false,
@@ -186,12 +188,14 @@
         "aeResyncHashJoin": true,
         "oidcAuth": true,
         "forceDisableSourceCollectionCountUpdater": true,
-        "resyncOnRenameAfterMissingFullDocument": true
+        "resyncOnRenameAfterMissingFullDocument": true,
+        "useDedicatedSnapshotterDownloadThreadPool": true
       }
     },
     {
       "description": "all features disabled",
       "value": {
+        "useDedicatedSnapshotterDownloadThreadPool": false,
         "enableStaleStateTransition": false,
         "retainFailedIndexDataOnDisk": false,
         "retainFailedInitialSyncDataOnDisk": false,
