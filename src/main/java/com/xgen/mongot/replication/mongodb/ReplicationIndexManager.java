@@ -35,6 +35,7 @@ import com.xgen.mongot.replication.mongodb.common.IndexStateInfo;
 import com.xgen.mongot.replication.mongodb.common.InitialSyncException;
 import com.xgen.mongot.replication.mongodb.common.InitialSyncResumeInfo;
 import com.xgen.mongot.replication.mongodb.common.MongoViewExceptionUtils;
+import com.xgen.mongot.replication.mongodb.common.PauseInitialSyncException;
 import com.xgen.mongot.replication.mongodb.common.PeriodicIndexCommitter;
 import com.xgen.mongot.replication.mongodb.common.QueryRejectedBySettingsExceptionUtils;
 import com.xgen.mongot.replication.mongodb.common.ResumeTokenUtils;
@@ -1301,11 +1302,16 @@ public class ReplicationIndexManager implements IndexManager {
   }
 
   private synchronized void scheduleResumableResync(Throwable cause, Duration operationBackoff) {
-    this.logger.info(
-        "Transient error while trying to sync {}. Retrying in {} milliseconds",
-        this.indexGeneration.getDefinition(),
-        operationBackoff.toMillis(),
-        cause);
+    if (cause.getCause() instanceof PauseInitialSyncException) {
+      this.logger.info(
+          "Initial sync is paused. Retrying in {} milliseconds", operationBackoff.toMillis());
+    } else {
+      this.logger.info(
+          "Transient error while trying to sync {}. Retrying in {} milliseconds",
+          this.indexGeneration.getDefinition(),
+          operationBackoff.toMillis(),
+          cause);
+    }
 
     this.transitionState(State.INITIAL_SYNC_BACKOFF);
 

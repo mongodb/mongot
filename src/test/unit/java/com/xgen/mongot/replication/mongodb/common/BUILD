@@ -43,6 +43,7 @@ java_test_suite(
         "PartitionResumeInfoTest.java",
         "PartitionedChangeStreamClientTest.java",
         "PartitionedChangeStreamProgressTrackerTest.java",
+        "PauseInitialSyncExceptionTest.java",
         "PeriodicIndexCommitterTest.java",
         "ProjectionTest.java",
         "QueryRejectedBySettingsExceptionUtilsTest.java",

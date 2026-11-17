@@ -47,6 +47,8 @@ java_test_suite(
         "//src/main/java/com/xgen/testing/mongot/replication/mongodb",
         "//src/main/java/com/xgen/testing/mongot/replication/mongodb/common",
         "//src/main/java/com/xgen/testing/util",
+        "@maven//:ch_qos_logback_logback_classic",
+        "@maven//:ch_qos_logback_logback_core",
         "@maven//:com_google_errorprone_error_prone_annotations",
         "@maven//:com_google_truth_truth",
         "@maven//:io_micrometer_micrometer_core",

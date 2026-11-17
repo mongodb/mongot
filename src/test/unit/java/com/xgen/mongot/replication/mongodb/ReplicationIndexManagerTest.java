@@ -33,6 +33,8 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.verifyNoMoreInteractions;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.Appender;
 import com.google.errorprone.annotations.Keep;
 import com.mongodb.MongoException;
 import com.mongodb.MongoNamespace;
@@ -73,6 +75,7 @@ import com.xgen.mongot.replication.mongodb.common.IndexCommitUserData;
 import com.xgen.mongot.replication.mongodb.common.IndexStateInfo;
 import com.xgen.mongot.replication.mongodb.common.InitialSyncException;
 import com.xgen.mongot.replication.mongodb.common.InitialSyncResumeInfo;
+import com.xgen.mongot.replication.mongodb.common.PauseInitialSyncException;
 import com.xgen.mongot.replication.mongodb.common.PeriodicIndexCommitter;
 import com.xgen.mongot.replication.mongodb.common.SteadyStateException;
 import com.xgen.mongot.replication.mongodb.initialsync.InitialSyncQueue;
@@ -84,6 +87,7 @@ import com.xgen.mongot.replication.mongodb.synonyms.SynonymMappingManagerFactory
 import com.xgen.mongot.util.Crash;
 import com.xgen.mongot.util.FieldPath;
 import com.xgen.mongot.util.regex.RegexLimitExceededException;
+import com.xgen.testing.TestUtils;
 import com.xgen.testing.mongot.index.IndexMetricsUpdaterBuilder;
 import com.xgen.testing.mongot.index.definition.SearchIndexDefinitionBuilder;
 import com.xgen.testing.mongot.index.definition.VectorIndexDefinitionBuilder;
@@ -331,6 +335,52 @@ public class ReplicationIndexManagerTest {
           InitialSyncException.Type.RESUMABLE_TRANSIENT.name(),
           ReplicationIndexManager.exceptionClassWithErrorCode(causeException),
           "mongod");
+    }
+  }
+
+  @Test
+  public void scheduleResumableResync_pause_logsWithoutStackTrace() throws Exception {
+    var logger = TestUtils.getClassLogger(ReplicationIndexManager.class);
+    Appender<ILoggingEvent> appender = mock();
+    logger.addAppender(appender);
+    var pause = PauseInitialSyncException.forIndex(MOCK_INDEX_GENERATION_ID.indexId);
+    try (Mocks ignored =
+        Mocks.exceptionalInitialSync(
+            InitialSyncException.createResumableTransient(pause), Duration.ofDays(1))) {
+      verify(appender, timeout(5000))
+          .doAppend(
+              argThat(
+                  event ->
+                      event
+                              .getFormattedMessage()
+                              .equals("Initial sync is paused. Retrying in 86400000 milliseconds")
+                          && event.getThrowableProxy() == null));
+    } finally {
+      logger.detachAppender(appender);
+    }
+  }
+
+  @Test
+  public void scheduleResumableResync_otherError_keepsStackTrace() throws Exception {
+    var logger = TestUtils.getClassLogger(ReplicationIndexManager.class);
+    Appender<ILoggingEvent> appender = mock();
+    logger.addAppender(appender);
+    var failure = InitialSyncException.createResumableTransient(new MongoException("unexpected"));
+    try (Mocks ignored = Mocks.exceptionalInitialSync(failure, Duration.ofDays(1))) {
+      verify(appender, timeout(5000))
+          .doAppend(
+              argThat(
+                  event ->
+                      event
+                              .getFormattedMessage()
+                              .startsWith("Transient error while trying to sync ")
+                          && event.getThrowableProxy() != null
+                          && event
+                              .getThrowableProxy()
+                              .getClassName()
+                              .equals(InitialSyncException.class.getName())));
+    } finally {
+      logger.detachAppender(appender);
     }
   }
 

@@ -517,7 +517,7 @@ public class InitialSyncQueue {
 
       if (this.initialSyncPauseState.isPaused(indexDefinition.getIndexId())) {
         throw InitialSyncException.createResumableTransient(
-            new PauseInitialSyncException("Initial sync for index is paused"));
+            PauseInitialSyncException.forIndex(indexDefinition.getIndexId()));
       }
 
       checkState(
@@ -867,7 +867,7 @@ public class InitialSyncQueue {
                   .getOnCompleteFuture()
                   .completeExceptionally(
                       InitialSyncException.createResumableTransient(
-                          new PauseInitialSyncException("Initial sync for index is paused")));
+                          PauseInitialSyncException.forIndex(generationId.indexId)));
               continue;
             }
 

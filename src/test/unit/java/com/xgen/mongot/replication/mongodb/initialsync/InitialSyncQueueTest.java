@@ -78,6 +78,7 @@ import java.util.concurrent.BlockingQueue;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
@@ -1439,6 +1440,10 @@ public class InitialSyncQueueTest {
                     false,
                     false));
     assertThat(error.getType()).isEqualTo(InitialSyncException.Type.RESUMABLE_TRANSIENT);
+    assertThat(error)
+        .hasCauseThat()
+        .hasMessageThat()
+        .isEqualTo("Initial sync for index " + MOCK_INDEX_GENERATION_ID.indexId + " is paused");
     var resumeError =
         assertThrows(
             InitialSyncException.class,
@@ -1496,6 +1501,11 @@ public class InitialSyncQueueTest {
     state.updatePausedIndexIds(List.of(index.getIndexId()));
     queue.resume();
     assertCompletesInitialSyncException(future, InitialSyncException.Type.RESUMABLE_TRANSIENT);
+    assertThat(assertThrows(ExecutionException.class, future::get))
+        .hasCauseThat()
+        .hasCauseThat()
+        .hasMessageThat()
+        .isEqualTo("Initial sync for index " + index.getIndexId() + " is paused");
     assertNumberOfEmbeddingPermits(mocks, 1);
     assertThat(mocks.queued).isEmpty();
     assertThat(mocks.inProgress).isEmpty();
