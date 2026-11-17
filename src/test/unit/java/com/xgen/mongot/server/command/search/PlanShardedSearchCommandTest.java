@@ -308,9 +308,17 @@ public class PlanShardedSearchCommandTest {
 
   @Test
   public void run_scopedSortFlagOff_rejected() {
-    var command =
-        createCommand(
-            getPlanShardedSearchCommandDefinition(scopedSortQuery()), BOOTSTRAPPER_METADATA);
+    DynamicFeatureFlagRegistry registry = mock(DynamicFeatureFlagRegistry.class);
+    when(registry.evaluateClusterInvariant(DynamicFeatureFlags.ENABLE_EMBEDDED_SCOPED_SORT))
+        .thenReturn(false);
+    var metadata =
+        new SearchCommandsRegister.BootstrapperMetadata(
+            "testVersion",
+            "localhost",
+            () -> MongoDbServerInfo.EMPTY,
+            FeatureFlags.getDefault(),
+            registry);
+    var command = createCommand(getPlanShardedSearchCommandDefinition(scopedSortQuery()), metadata);
 
     BsonDocument result = command.run();
 

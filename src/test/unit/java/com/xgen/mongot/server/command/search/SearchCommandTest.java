@@ -1808,8 +1808,11 @@ public class SearchCommandTest {
 
   @Test
   public void run_scopedSortFlagOff_rejectedBeforeCursorCreation() throws Exception {
+    DynamicFeatureFlagRegistry registry = mock(DynamicFeatureFlagRegistry.class);
+    when(registry.evaluateClusterInvariant(DynamicFeatureFlags.ENABLE_EMBEDDED_SCOPED_SORT))
+        .thenReturn(false);
     AtomicReference<SearchQuery> capturedQuery = new AtomicReference<>();
-    SearchCommand command = scopedSortCommand(DynamicFeatureFlagRegistry.empty(), capturedQuery);
+    SearchCommand command = scopedSortCommand(registry, capturedQuery);
 
     BsonDocument result = command.run();
 
