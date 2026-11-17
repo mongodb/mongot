@@ -13,6 +13,8 @@ import com.xgen.mongot.catalogservice.schema.IndexStatusP;
 import com.xgen.mongot.catalogservice.schema.ServerStateEntry;
 import com.xgen.mongot.config.manager.CachedIndexInfoProvider;
 import com.xgen.mongot.config.manager.ConfigManager;
+import com.xgen.mongot.config.manager.IncompatibleIndexes;
+import com.xgen.mongot.config.manager.QuarantinedIndex;
 import com.xgen.mongot.index.IndexDetailedStatus;
 import com.xgen.mongot.index.IndexInformation;
 import com.xgen.mongot.index.definition.IndexDefinition;
@@ -42,6 +44,7 @@ public class CommunityReadinessChecker implements ReadinessChecker {
   private final MetadataService metadataService;
   private final CatalogAccessGuard catalogAccessGuard;
   private final List<CommandServer> servers;
+  private final IncompatibleIndexes incompatibleIndexes;
 
   // This can be called by unauthenticated connections to get the readiness state of the server.
   // To avoid overloading mongod if the readiness API gets excessive traffic we memorize the latest
@@ -59,17 +62,20 @@ public class CommunityReadinessChecker implements ReadinessChecker {
       CachedIndexInfoProvider indexInfoProvider,
       MetadataService metadataService,
       CatalogAccessGuard catalogAccessGuard,
-      List<CommandServer> servers) {
+      List<CommandServer> servers,
+      IncompatibleIndexes incompatibleIndexes) {
     this.serverInfo = serverInfo;
     this.configManager = configManager;
     this.indexInfoProvider = indexInfoProvider;
     this.metadataService = metadataService;
     this.catalogAccessGuard = catalogAccessGuard;
     this.servers = servers;
+    this.incompatibleIndexes = incompatibleIndexes;
   }
 
   @Override
-  public boolean isReady(boolean allowFailedIndexes) throws Exception {
+  public boolean isReady(boolean allowFailedIndexes, boolean allowQuarantinedIndexes)
+      throws Exception {
 
     // Once isReady is set to true, cache it in memory for the lifetime of the process to avoid
     // the readiness state from flapping as indexes are built/deleted causing the server being
@@ -86,6 +92,10 @@ public class CommunityReadinessChecker implements ReadinessChecker {
 
     if (!this.configManager.isReplicationInitialized()) {
       LOG.info("Not ready, waiting on replication to be initialized...");
+      return false;
+    }
+
+    if (quarantinedLiveIndexesHoldReadiness(allowQuarantinedIndexes)) {
       return false;
     }
 
@@ -159,6 +169,40 @@ public class CommunityReadinessChecker implements ReadinessChecker {
     return true;
   }
 
+  /**
+   * True (and logs why) when a quarantined live index should hold readiness at not-ready. A
+   * quarantined live index can never serve queries; staged quarantines don't block (their live
+   * counterpart serves). Runs before the previously-ready short-circuit, so a restart that
+   * quarantines an index can't report ready off persisted state.
+   */
+  private boolean quarantinedLiveIndexesHoldReadiness(boolean allowQuarantinedIndexes) {
+    int quarantined = this.incompatibleIndexes.getLiveIndexes().size();
+    if (quarantined == 0) {
+      return false;
+    }
+    if (allowQuarantinedIndexes) {
+      LOG.info(
+          "{} quarantined live index(es) present; reporting readiness despite them because "
+              + "allowQuarantinedIndexes=true was passed to the readiness probe.",
+          quarantined);
+      return false;
+    }
+    LOG.warn(
+        "Not ready, {} quarantined live index(es) present. Update or drop the affected index(es), "
+            + "or pass allowQuarantinedIndexes=true to the readiness probe so the node reports "
+            + "ready anyway. Alternatively, revert the mongot version to the previous version that "
+            + "supported the index(es).",
+        quarantined);
+    return true;
+  }
+
+  /** Ids of the live indexes currently quarantined, owned by the quarantine check. */
+  private Set<ObjectId> quarantinedLiveIndexIds() {
+    return this.incompatibleIndexes.getLiveIndexes().stream()
+        .map(QuarantinedIndex::indexId)
+        .collect(Collectors.toSet());
+  }
+
   private boolean hasAllIndexesFromCatalog(List<IndexInformation> indexInfos) throws Exception {
     IndexesInAicSupplierOutput indexesInCatalog = this.indexesInAicSupplier.get();
     if (indexesInCatalog.exception.isPresent()) {
@@ -179,7 +223,12 @@ public class CommunityReadinessChecker implements ReadinessChecker {
       throw indexStatsSupplierOutput.exception.get();
     }
 
+    // Quarantined indexes are owned by the quarantine check above, so skip them here: they may
+    // surface as FAILED and would otherwise block readiness even when the probe allows them.
+    Set<ObjectId> quarantinedIndexIds = quarantinedLiveIndexIds();
+
     return indexInfos.stream()
+        .filter(indexInfo -> !quarantinedIndexIds.contains(indexInfo.getDefinition().getIndexId()))
         .allMatch(
             i ->
                 isIndexInValidState(

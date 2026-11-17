@@ -18,7 +18,9 @@ public class ReadinessCheckRequestHandler implements HttpHandler {
   public static final Logger LOG = LoggerFactory.getLogger(ReadinessCheckRequestHandler.class);
 
   private static final String ALLOW_FAILED_INDEXES_ARG = "allowFailedIndexes";
-  private static final Set<String> VALID_READINESS_KEYS = Set.of(ALLOW_FAILED_INDEXES_ARG);
+  private static final String ALLOW_QUARANTINED_INDEXES_ARG = "allowQuarantinedIndexes";
+  private static final Set<String> VALID_READINESS_KEYS =
+      Set.of(ALLOW_FAILED_INDEXES_ARG, ALLOW_QUARANTINED_INDEXES_ARG);
 
   private final HttpRequestHelper requestHelper;
   private final ReadinessChecker readinessChecker;
@@ -41,7 +43,8 @@ public class ReadinessCheckRequestHandler implements HttpHandler {
 
       this.requestHelper.sendJsonResponse(
           exchange,
-          this.readinessChecker.isReady(validationResponse.allowFailedIndexes)
+          this.readinessChecker.isReady(
+                  validationResponse.allowFailedIndexes, validationResponse.allowQuarantinedIndexes)
               ? HttpRequestHelper.RESPONSES.serving()
               : HttpRequestHelper.RESPONSES.notServing());
     } catch (Exception e) {
@@ -52,32 +55,54 @@ public class ReadinessCheckRequestHandler implements HttpHandler {
 
   private ValidationResponse validateRequest(HttpExchange exchange) {
     if (!this.requestHelper.isGetRequest(exchange)) {
-      return new ValidationResponse(false, false);
+      return ValidationResponse.invalid();
     }
     Map<String, String> queryParams;
     try {
       queryParams = this.requestHelper.parseQueryParams(exchange);
     } catch (Exception e) {
       LOG.warn("Error parsing query params", e);
-      return new ValidationResponse(false, false);
+      return ValidationResponse.invalid();
     }
 
     if (!VALID_READINESS_KEYS.containsAll(queryParams.keySet())) {
-      return new ValidationResponse(false, false);
+      return ValidationResponse.invalid();
     }
 
-    if (queryParams.containsKey(ALLOW_FAILED_INDEXES_ARG)) {
-      String allowedFailedIndexesInput = queryParams.get(ALLOW_FAILED_INDEXES_ARG);
-      if ("true".equalsIgnoreCase(allowedFailedIndexesInput)) {
-        return new ValidationResponse(true, true);
-      } else if ("false".equalsIgnoreCase(allowedFailedIndexesInput)) {
-        return new ValidationResponse(true, false);
-      } else {
-        return new ValidationResponse(false, false);
-      }
+    try {
+      return new ValidationResponse(
+          true,
+          booleanParam(queryParams, ALLOW_FAILED_INDEXES_ARG),
+          booleanParam(queryParams, ALLOW_QUARANTINED_INDEXES_ARG));
+    } catch (IllegalArgumentException e) {
+      LOG.warn("Invalid readiness query param", e);
+      return ValidationResponse.invalid();
     }
-    return new ValidationResponse(true, false);
   }
 
-  private record ValidationResponse(boolean success, boolean allowFailedIndexes) {}
+  /**
+   * Parses a boolean readiness query param. An absent param is {@code false} (the default); a
+   * present param must be {@code true}/{@code false} (case-insensitive), else it is rejected.
+   */
+  private static boolean booleanParam(Map<String, String> queryParams, String key) {
+    if (!queryParams.containsKey(key)) {
+      return false;
+    }
+    String value = queryParams.get(key);
+    if ("true".equalsIgnoreCase(value)) {
+      return true;
+    }
+    if ("false".equalsIgnoreCase(value)) {
+      return false;
+    }
+    throw new IllegalArgumentException("invalid boolean for '" + key + "': '" + value + "'");
+  }
+
+  private record ValidationResponse(
+      boolean success, boolean allowFailedIndexes, boolean allowQuarantinedIndexes) {
+
+    static ValidationResponse invalid() {
+      return new ValidationResponse(false, false, false);
+    }
+  }
 }

@@ -22,6 +22,8 @@ import com.xgen.mongot.catalogservice.schema.IndexStatusP;
 import com.xgen.mongot.catalogservice.schema.ServerStateEntry;
 import com.xgen.mongot.config.manager.CachedIndexInfoProvider;
 import com.xgen.mongot.config.manager.ConfigManager;
+import com.xgen.mongot.config.manager.IncompatibleIndexes;
+import com.xgen.mongot.config.manager.QuarantinedIndex;
 import com.xgen.mongot.index.AggregatedIndexMetrics;
 import com.xgen.mongot.index.IndexDetailedStatus;
 import com.xgen.mongot.index.IndexInformation;
@@ -31,8 +33,11 @@ import com.xgen.mongot.index.status.IndexStatus;
 import com.xgen.mongot.index.version.Generation;
 import com.xgen.mongot.server.CommandServer;
 import com.xgen.mongot.util.mongodb.CheckedMongoException;
+import com.xgen.testing.mongot.config.backup.QuarantinedIndexBuilder;
 import com.xgen.testing.mongot.index.definition.DocumentFieldDefinitionBuilder;
 import com.xgen.testing.mongot.index.definition.SearchIndexDefinitionBuilder;
+import com.xgen.testing.mongot.index.definition.SearchIndexDefinitionGenerationBuilder;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.Collections;
@@ -54,6 +59,7 @@ public class CommunityReadinessCheckerTest {
   private IndexStats indexStats;
   private CommandServer commandServer;
   private CatalogAccessGuard catalogAccessGuard;
+  private IncompatibleIndexes incompatibleIndexes;
   private CommunityReadinessChecker checker;
 
   @Before
@@ -67,6 +73,7 @@ public class CommunityReadinessCheckerTest {
     this.indexStats = mock(IndexStats.class);
     this.commandServer = mock(CommandServer.class);
     this.catalogAccessGuard = mock(CatalogAccessGuard.class);
+    this.incompatibleIndexes = new IncompatibleIndexes(new SimpleMeterRegistry());
 
     // Default: server state entry exists, not shutdown, not yet ready.
     ServerStateEntry defaultEntry =
@@ -89,7 +96,8 @@ public class CommunityReadinessCheckerTest {
             this.indexInfoProvider,
             this.metadataService,
             this.catalogAccessGuard,
-            List.of(this.commandServer));
+            List.of(this.commandServer),
+            this.incompatibleIndexes);
   }
 
   @Test
@@ -98,7 +106,7 @@ public class CommunityReadinessCheckerTest {
     when(this.configManager.isReplicationInitialized()).thenReturn(true);
     when(this.serverState.get(this.serverInfo.id())).thenReturn(Optional.empty());
 
-    assertFalse(this.checker.isReady(false));
+    assertFalse(this.checker.isReady(false, false));
   }
 
   @Test
@@ -114,7 +122,7 @@ public class CommunityReadinessCheckerTest {
             true /* shutdown */);
     when(this.serverState.get(this.serverInfo.id())).thenReturn(Optional.of(shutdownEntry));
 
-    assertFalse(this.checker.isReady(false));
+    assertFalse(this.checker.isReady(false, false));
   }
 
   @Test
@@ -130,7 +138,7 @@ public class CommunityReadinessCheckerTest {
             false);
     when(this.serverState.get(this.serverInfo.id())).thenReturn(Optional.of(expiredReadinessEntry));
 
-    assertFalse(this.checker.isReady(false));
+    assertFalse(this.checker.isReady(false, false));
   }
 
   @Test
@@ -146,14 +154,14 @@ public class CommunityReadinessCheckerTest {
             false /* shutdown */);
     when(this.serverState.get(this.serverInfo.id())).thenReturn(Optional.of(alreadyReadyEntry));
 
-    assertTrue(this.checker.isReady(false));
+    assertTrue(this.checker.isReady(false, false));
   }
 
   @Test
   public void testIsReady_serverNotStarted_returnsNotReady() throws Exception {
     when(this.commandServer.getServerStatus()).thenReturn(CommandServer.ServerStatus.NOT_STARTED);
 
-    assertFalse(this.checker.isReady(false));
+    assertFalse(this.checker.isReady(false, false));
     verify(this.configManager, never()).isReplicationInitialized();
   }
 
@@ -162,8 +170,100 @@ public class CommunityReadinessCheckerTest {
     when(this.commandServer.getServerStatus()).thenReturn(CommandServer.ServerStatus.STARTED);
     when(this.configManager.isReplicationInitialized()).thenReturn(false);
 
-    assertFalse(this.checker.isReady(false));
+    assertFalse(this.checker.isReady(false, false));
     verify(this.indexInfoProvider, never()).refreshIndexInfos();
+  }
+
+  @Test
+  public void testIsReady_quarantinedLiveIndex_returnsNotReady() throws Exception {
+    when(this.commandServer.getServerStatus()).thenReturn(CommandServer.ServerStatus.STARTED);
+    when(this.configManager.isReplicationInitialized()).thenReturn(true);
+    when(this.indexInfoProvider.getIndexInfos()).thenReturn(Collections.emptyList());
+    when(this.authoritativeIndexCatalog.listIndexes()).thenReturn(Collections.emptyList());
+
+    this.incompatibleIndexes.addLiveIndex(createQuarantinedIndex("quarantined-index"));
+
+    assertFalse(this.checker.isReady(false, false));
+  }
+
+  @Test
+  public void testIsReady_quarantinedLiveIndex_allowFailedIndexesOnly_returnsNotReady()
+      throws Exception {
+    when(this.commandServer.getServerStatus()).thenReturn(CommandServer.ServerStatus.STARTED);
+    when(this.configManager.isReplicationInitialized()).thenReturn(true);
+    when(this.indexInfoProvider.getIndexInfos()).thenReturn(Collections.emptyList());
+    when(this.authoritativeIndexCatalog.listIndexes()).thenReturn(Collections.emptyList());
+
+    this.incompatibleIndexes.addLiveIndex(createQuarantinedIndex("quarantined-index"));
+
+    // allowFailedIndexes does not bypass the quarantine gate.
+    assertFalse(this.checker.isReady(true, false));
+  }
+
+  @Test
+  public void testIsReady_quarantinedLiveIndex_allowQuarantinedIndexes_returnsReady()
+      throws Exception {
+    when(this.commandServer.getServerStatus()).thenReturn(CommandServer.ServerStatus.STARTED);
+    when(this.configManager.isReplicationInitialized()).thenReturn(true);
+    when(this.indexInfoProvider.getIndexInfos()).thenReturn(Collections.emptyList());
+    when(this.authoritativeIndexCatalog.listIndexes()).thenReturn(Collections.emptyList());
+
+    this.incompatibleIndexes.addLiveIndex(createQuarantinedIndex("quarantined-index"));
+
+    assertTrue(this.checker.isReady(false, true));
+  }
+
+  @Test
+  public void testIsReady_quarantinedLiveIndexThatSurfacesAsFailed_isExcludedFromFailedGate()
+      throws Exception {
+    when(this.commandServer.getServerStatus()).thenReturn(CommandServer.ServerStatus.STARTED);
+    when(this.configManager.isReplicationInitialized()).thenReturn(true);
+
+    ObjectId indexId = new ObjectId();
+    SearchIndexDefinition definition = createIndexDefinition(indexId, "quarantined-index");
+    this.incompatibleIndexes.addLiveIndex(createQuarantinedIndex(indexId, "quarantined-index"));
+
+    // The quarantined index also surfaces as FAILED locally; the failed gate must exclude it so
+    // the quarantine bypass (allowQuarantinedIndexes) can take effect.
+    when(this.indexInfoProvider.getIndexInfos())
+        .thenReturn(
+            List.of(createIndexInformation(definition, IndexStatus.failed("cannot be parsed"))));
+    when(this.authoritativeIndexCatalog.listIndexDefinitions()).thenReturn(List.of(definition));
+
+    assertTrue(this.checker.isReady(false, true));
+  }
+
+  @Test
+  public void testIsReady_quarantinedStagedIndexOnly_returnsReady() throws Exception {
+    when(this.commandServer.getServerStatus()).thenReturn(CommandServer.ServerStatus.STARTED);
+    when(this.configManager.isReplicationInitialized()).thenReturn(true);
+    when(this.indexInfoProvider.getIndexInfos()).thenReturn(Collections.emptyList());
+    when(this.authoritativeIndexCatalog.listIndexes()).thenReturn(Collections.emptyList());
+
+    // Staged quarantines don't block: the live counterpart parses and serves.
+    this.incompatibleIndexes.addStagedIndex(createQuarantinedIndex("quarantined-staged-index"));
+
+    assertTrue(this.checker.isReady(false, false));
+  }
+
+  @Test
+  public void testIsReady_quarantinedLiveIndex_serverPreviouslyReady_returnsNotReady()
+      throws Exception {
+    when(this.commandServer.getServerStatus()).thenReturn(CommandServer.ServerStatus.STARTED);
+    when(this.configManager.isReplicationInitialized()).thenReturn(true);
+    ServerStateEntry alreadyReadyEntry =
+        new ServerStateEntry(
+            this.serverInfo.id(),
+            "server-name",
+            Instant.now(),
+            true /* isReady */,
+            false /* shutdown */);
+    when(this.serverState.get(this.serverInfo.id())).thenReturn(Optional.of(alreadyReadyEntry));
+
+    this.incompatibleIndexes.addLiveIndex(createQuarantinedIndex("quarantined-index"));
+
+    // Runs before the previously-ready short-circuit.
+    assertFalse(this.checker.isReady(false, false));
   }
 
   @Test
@@ -182,7 +282,7 @@ public class CommunityReadinessCheckerTest {
     when(this.indexInfoProvider.getIndexInfos()).thenReturn(List.of(indexInfo1));
     when(this.authoritativeIndexCatalog.listIndexDefinitions()).thenReturn(List.of(def1, def2));
 
-    assertFalse(this.checker.isReady(false));
+    assertFalse(this.checker.isReady(false, false));
   }
 
   @Test
@@ -192,7 +292,7 @@ public class CommunityReadinessCheckerTest {
     when(this.indexInfoProvider.getIndexInfos()).thenReturn(Collections.emptyList());
     when(this.authoritativeIndexCatalog.listIndexes()).thenReturn(Collections.emptyList());
 
-    assertTrue(this.checker.isReady(false));
+    assertTrue(this.checker.isReady(false, false));
   }
 
   @Test
@@ -207,7 +307,7 @@ public class CommunityReadinessCheckerTest {
     when(this.indexInfoProvider.getIndexInfos()).thenReturn(List.of(indexInfo));
     when(this.authoritativeIndexCatalog.listIndexDefinitions()).thenReturn(List.of(def));
 
-    assertTrue(this.checker.isReady(false));
+    assertTrue(this.checker.isReady(false, false));
   }
 
   @Test
@@ -223,7 +323,7 @@ public class CommunityReadinessCheckerTest {
     when(this.indexInfoProvider.getIndexInfos()).thenReturn(List.of(indexInfo));
     when(this.authoritativeIndexCatalog.listIndexDefinitions()).thenReturn(List.of(def));
 
-    assertTrue(this.checker.isReady(false));
+    assertTrue(this.checker.isReady(false, false));
   }
 
   @Test
@@ -239,7 +339,7 @@ public class CommunityReadinessCheckerTest {
     when(this.indexInfoProvider.getIndexInfos()).thenReturn(List.of(indexInfo));
     when(this.authoritativeIndexCatalog.listIndexDefinitions()).thenReturn(List.of(def));
 
-    assertTrue(this.checker.isReady(false));
+    assertTrue(this.checker.isReady(false, false));
   }
 
   @Test
@@ -255,7 +355,7 @@ public class CommunityReadinessCheckerTest {
     when(this.indexInfoProvider.getIndexInfos()).thenReturn(List.of(indexInfo));
     when(this.authoritativeIndexCatalog.listIndexDefinitions()).thenReturn(List.of(def));
 
-    assertTrue(this.checker.isReady(false));
+    assertTrue(this.checker.isReady(false, false));
   }
 
   @Test
@@ -271,7 +371,7 @@ public class CommunityReadinessCheckerTest {
     when(this.indexInfoProvider.getIndexInfos()).thenReturn(List.of(indexInfo));
     when(this.authoritativeIndexCatalog.listIndexDefinitions()).thenReturn(List.of(def));
 
-    assertTrue(this.checker.isReady(false));
+    assertTrue(this.checker.isReady(false, false));
   }
 
   @Test
@@ -286,7 +386,24 @@ public class CommunityReadinessCheckerTest {
     when(this.indexInfoProvider.getIndexInfos()).thenReturn(List.of(indexInfo));
     when(this.authoritativeIndexCatalog.listIndexDefinitions()).thenReturn(List.of(def));
 
-    assertFalse(this.checker.isReady(false));
+    assertFalse(this.checker.isReady(false, false));
+  }
+
+  @Test
+  public void testIsReady_nonQuarantinedFailedIndex_allowQuarantinedIndexesOnly_returnsNotReady()
+      throws Exception {
+    when(this.commandServer.getServerStatus()).thenReturn(CommandServer.ServerStatus.STARTED);
+    when(this.configManager.isReplicationInitialized()).thenReturn(true);
+
+    ObjectId indexId = new ObjectId();
+    SearchIndexDefinition def = createIndexDefinition(indexId, "index1");
+    IndexInformation indexInfo = createIndexInformation(def, IndexStatus.failed("error message"));
+
+    when(this.indexInfoProvider.getIndexInfos()).thenReturn(List.of(indexInfo));
+    when(this.authoritativeIndexCatalog.listIndexDefinitions()).thenReturn(List.of(def));
+
+    // allowQuarantinedIndexes does not bypass the failed-index gate for a non-quarantined index.
+    assertFalse(this.checker.isReady(false, true));
   }
 
   @Test
@@ -305,7 +422,7 @@ public class CommunityReadinessCheckerTest {
     when(this.indexStats.list()).thenReturn(Collections.emptyList());
 
     // Regular failures should block readiness regardless of IndexStatsEntry data
-    assertFalse(this.checker.isReady(false));
+    assertFalse(this.checker.isReady(false, false));
   }
 
   @Test
@@ -320,7 +437,7 @@ public class CommunityReadinessCheckerTest {
     when(this.indexInfoProvider.getIndexInfos()).thenReturn(List.of(indexInfo));
     when(this.authoritativeIndexCatalog.listIndexDefinitions()).thenReturn(List.of(def));
 
-    assertTrue(this.checker.isReady(true));
+    assertTrue(this.checker.isReady(true, false));
   }
 
   @Test
@@ -337,7 +454,7 @@ public class CommunityReadinessCheckerTest {
     when(this.authoritativeIndexCatalog.listIndexDefinitions()).thenReturn(List.of(def));
     when(this.indexStats.list()).thenReturn(Collections.emptyList());
 
-    assertTrue(this.checker.isReady(false));
+    assertTrue(this.checker.isReady(false, false));
   }
 
   @Test
@@ -352,7 +469,7 @@ public class CommunityReadinessCheckerTest {
     when(this.indexInfoProvider.getIndexInfos()).thenReturn(List.of(indexInfo));
     when(this.authoritativeIndexCatalog.listIndexDefinitions()).thenReturn(List.of(def));
 
-    assertFalse(this.checker.isReady(false));
+    assertFalse(this.checker.isReady(false, false));
   }
 
   @Test
@@ -375,7 +492,7 @@ public class CommunityReadinessCheckerTest {
     when(this.indexInfoProvider.getIndexInfos()).thenReturn(List.of(indexInfo));
     when(this.authoritativeIndexCatalog.listIndexDefinitions()).thenReturn(List.of(def));
 
-    assertFalse(this.checker.isReady(false));
+    assertFalse(this.checker.isReady(false, false));
   }
 
   @Test
@@ -393,9 +510,10 @@ public class CommunityReadinessCheckerTest {
             this.indexInfoProvider,
             this.metadataService,
             this.catalogAccessGuard,
-            List.of(server1, server2));
+            List.of(server1, server2),
+            this.incompatibleIndexes);
 
-    assertFalse(multiServerChecker.isReady(false));
+    assertFalse(multiServerChecker.isReady(false, false));
   }
 
   @Test
@@ -416,9 +534,10 @@ public class CommunityReadinessCheckerTest {
             this.indexInfoProvider,
             this.metadataService,
             this.catalogAccessGuard,
-            List.of(server1, server2));
+            List.of(server1, server2),
+            this.incompatibleIndexes);
 
-    assertTrue(multiServerChecker.isReady(false));
+    assertTrue(multiServerChecker.isReady(false, false));
   }
 
   @Test
@@ -429,13 +548,13 @@ public class CommunityReadinessCheckerTest {
     when(this.authoritativeIndexCatalog.listIndexes()).thenReturn(Collections.emptyList());
 
     // First call should return true
-    assertTrue(this.checker.isReady(false));
+    assertTrue(this.checker.isReady(false, false));
 
     // Change conditions to make it not ready
     when(this.commandServer.getServerStatus()).thenReturn(CommandServer.ServerStatus.NOT_STARTED);
 
     // Should still return true because it was already ready
-    assertTrue(this.checker.isReady(false));
+    assertTrue(this.checker.isReady(false, false));
   }
 
   @Test
@@ -454,7 +573,7 @@ public class CommunityReadinessCheckerTest {
     when(this.indexInfoProvider.getIndexInfos()).thenReturn(List.of(indexInfo1, indexInfo2));
     when(this.authoritativeIndexCatalog.listIndexDefinitions()).thenReturn(List.of(def1, def2));
 
-    assertFalse(this.checker.isReady(false));
+    assertFalse(this.checker.isReady(false, false));
   }
 
   @Test
@@ -474,7 +593,7 @@ public class CommunityReadinessCheckerTest {
     when(this.indexInfoProvider.getIndexInfos()).thenReturn(List.of(indexInfo1, indexInfo2));
     when(this.authoritativeIndexCatalog.listIndexDefinitions()).thenReturn(List.of(def1, def2));
 
-    assertTrue(this.checker.isReady(false));
+    assertTrue(this.checker.isReady(false, false));
   }
 
   @Test
@@ -503,7 +622,7 @@ public class CommunityReadinessCheckerTest {
     // Should return false because not all stats entries are invalid definition failures
     assertFalse(
         "When IndexStatsEntry contains mixed failure types, should not be ready",
-        this.checker.isReady(false));
+        this.checker.isReady(false, false));
   }
 
   @Test
@@ -535,7 +654,7 @@ public class CommunityReadinessCheckerTest {
     // Should return true because all stats entries show invalid definition
     assertTrue(
         "When all IndexStatsEntry have invalid definition failures, should be ready",
-        this.checker.isReady(false));
+        this.checker.isReady(false, false));
   }
 
   @Test
@@ -567,7 +686,7 @@ public class CommunityReadinessCheckerTest {
 
     assertTrue(
         "When the persisted status has an inconsistent reason, should still be ready",
-        this.checker.isReady(false));
+        this.checker.isReady(false, false));
   }
 
   @Test(expected = MetadataServiceException.class)
@@ -586,7 +705,18 @@ public class CommunityReadinessCheckerTest {
     when(this.indexStats.list()).thenThrow(MetadataServiceException.createFailed(cause));
 
     // Should throw MetadataServiceException
-    this.checker.isReady(false);
+    this.checker.isReady(false, false);
+  }
+
+  @Test(expected = MetadataServiceException.class)
+  public void testIsReady_authoritativeIndexCatalogThrows_ExceptionThrown() throws Exception {
+    when(this.commandServer.getServerStatus()).thenReturn(CommandServer.ServerStatus.STARTED);
+    when(this.configManager.isReplicationInitialized()).thenReturn(true);
+    when(this.indexInfoProvider.getIndexInfos()).thenReturn(Collections.emptyList());
+    when(this.authoritativeIndexCatalog.listIndexDefinitions())
+        .thenThrow(MetadataServiceException.createFailed(new RuntimeException("aic unavailable")));
+
+    this.checker.isReady(false, false);
   }
 
   @Test
@@ -597,7 +727,7 @@ public class CommunityReadinessCheckerTest {
         .when(this.catalogAccessGuard)
         .requireTopologyMatch();
 
-    assertFalse(this.checker.isReady(false));
+    assertFalse(this.checker.isReady(false, false));
 
     // Guard short-circuits before any catalog state is read.
     verify(this.catalogAccessGuard).requireTopologyMatch();
@@ -612,7 +742,7 @@ public class CommunityReadinessCheckerTest {
         .when(this.catalogAccessGuard)
         .requireTopologyMatch();
 
-    assertFalse(this.checker.isReady(false));
+    assertFalse(this.checker.isReady(false, false));
 
     verify(this.catalogAccessGuard).requireTopologyMatch();
     verify(this.metadataService, never()).getServerState();
@@ -625,7 +755,7 @@ public class CommunityReadinessCheckerTest {
     when(this.indexInfoProvider.getIndexInfos()).thenReturn(Collections.emptyList());
     when(this.authoritativeIndexCatalog.listIndexes()).thenReturn(Collections.emptyList());
 
-    assertTrue(this.checker.isReady(false));
+    assertTrue(this.checker.isReady(false, false));
 
     verify(this.catalogAccessGuard).requireTopologyMatch();
   }
@@ -639,6 +769,19 @@ public class CommunityReadinessCheckerTest {
         .collectionUuid(java.util.UUID.randomUUID())
         .mappings(DocumentFieldDefinitionBuilder.builder().dynamic(true).build())
         .build();
+  }
+
+  /**
+   * A quarantined twin of a search index definition, as a config journal parse failure leaves it.
+   */
+  private QuarantinedIndex createQuarantinedIndex(String name) {
+    return createQuarantinedIndex(new ObjectId(), name);
+  }
+
+  private QuarantinedIndex createQuarantinedIndex(ObjectId indexId, String name) {
+    SearchIndexDefinition definition = createIndexDefinition(indexId, name);
+    return QuarantinedIndexBuilder.quarantine(
+        SearchIndexDefinitionGenerationBuilder.create(definition, Generation.CURRENT, List.of()));
   }
 
   private IndexInformation createIndexInformation(

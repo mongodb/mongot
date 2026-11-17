@@ -423,7 +423,8 @@ public class OnPremMongotBootstrapper {
             configManager,
             metadataService,
             clusterTopologyGuard,
-            serverLifecycles.servers);
+            serverLifecycles.servers,
+            incompatibleIndexes);
     var healthCheckServer =
         createHealthCheckServer(config, meterRegistry, healthManager, readinessChecker);
 

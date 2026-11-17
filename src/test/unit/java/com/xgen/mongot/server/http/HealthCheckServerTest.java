@@ -36,7 +36,7 @@ public class HealthCheckServerTest {
   @Test
   public void testHealthCheckPath() throws Exception {
     when(this.healthManager.isHealthy()).thenReturn(true);
-    when(this.readinessChecker.isReady(anyBoolean())).thenReturn(false);
+    when(this.readinessChecker.isReady(anyBoolean(), anyBoolean())).thenReturn(false);
 
     var response = sendRequest("/health");
     Assert.assertEquals(200, response.statusCode());
@@ -56,7 +56,7 @@ public class HealthCheckServerTest {
   @Test
   public void testReadinessCheckPath() throws Exception {
     when(this.healthManager.isHealthy()).thenReturn(false);
-    when(this.readinessChecker.isReady(anyBoolean())).thenReturn(true);
+    when(this.readinessChecker.isReady(anyBoolean(), anyBoolean())).thenReturn(true);
 
     var response = sendRequest("/ready");
     Assert.assertEquals(200, response.statusCode());
@@ -67,7 +67,7 @@ public class HealthCheckServerTest {
   public void testReadinessCheckPathWhenReadinessCheckerThrowsException() throws Exception {
     doThrow(new RuntimeException("Readiness check failed"))
         .when(this.readinessChecker)
-        .isReady(anyBoolean());
+        .isReady(anyBoolean(), anyBoolean());
 
     var response = sendRequest("/ready");
     Assert.assertEquals(500, response.statusCode());
