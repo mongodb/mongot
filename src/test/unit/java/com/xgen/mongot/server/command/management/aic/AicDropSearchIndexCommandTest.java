@@ -29,6 +29,7 @@ import com.xgen.testing.mongot.server.command.management.definition.ManageSearch
 import java.util.List;
 import java.util.Optional;
 import org.bson.BsonDocument;
+import org.bson.BsonInt32;
 import org.bson.types.ObjectId;
 import org.junit.Test;
 
@@ -130,6 +131,41 @@ public class AicDropSearchIndexCommandTest {
                 .withIndexName(INDEX_NAME)
                 .buildSearchIndexCommand();
     AicDropSearchIndexCommand command =
+        new AicDropSearchIndexCommand(
+            mockAic,
+            mock(CatalogAccessGuard.class),
+            DATABASE_NAME,
+            COLLECTION_UUID,
+            COLLECTION_NAME,
+            Optional.of(VIEW),
+            definition);
+
+    BsonDocument response = command.run();
+
+    assertEquals(1, response.getInt32("ok").getValue());
+    verify(mockAic).deleteIndex(new AuthoritativeIndexKey(COLLECTION_UUID, INDEX_NAME));
+  }
+
+  @Test
+  public void dropSearchIndex_byIdWithUnknownFieldInDefinition_deletesEntry()
+      throws MetadataServiceException {
+    var mockAic = mock(AuthoritativeIndexCatalog.class);
+    var indexId = new ObjectId();
+    when(mockAic.listIndexes(COLLECTION_UUID))
+        .thenReturn(
+            List.of(
+                new IndexEntry(
+                    new AuthoritativeIndexKey(COLLECTION_UUID, INDEX_NAME),
+                    indexId,
+                    1,
+                    new BsonDocument("fieldFromTheFuture", new BsonInt32(1)),
+                    Optional.empty())));
+    var definition =
+        (DropSearchIndexCommandDefinition)
+            ManageSearchIndexCommandDefinitionBuilder.dropIndex()
+                .withIndexId(indexId)
+                .buildSearchIndexCommand();
+    var command =
         new AicDropSearchIndexCommand(
             mockAic,
             mock(CatalogAccessGuard.class),

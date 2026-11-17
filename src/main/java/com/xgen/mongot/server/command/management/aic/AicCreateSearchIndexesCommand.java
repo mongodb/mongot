@@ -7,6 +7,7 @@ import com.xgen.mongot.catalogservice.CatalogAccessGuard;
 import com.xgen.mongot.catalogservice.MetadataServiceException;
 import com.xgen.mongot.catalogservice.TopologyMismatchException;
 import com.xgen.mongot.catalogservice.schema.AuthoritativeIndexKey;
+import com.xgen.mongot.catalogservice.schema.IndexEntry;
 import com.xgen.mongot.config.provider.community.embedding.AutoEmbeddingIndexValidator;
 import com.xgen.mongot.config.util.Invariants;
 import com.xgen.mongot.config.util.Invariants.AnalyzerInvariants;
@@ -27,6 +28,8 @@ import com.xgen.mongot.server.command.management.definition.common.NamedSearchIn
 import com.xgen.mongot.server.command.management.definition.common.UserViewDefinition;
 import com.xgen.mongot.server.command.management.util.IndexMapper;
 import com.xgen.mongot.server.message.MessageUtils;
+import com.xgen.mongot.util.bson.parser.BsonDocumentParser;
+import com.xgen.mongot.util.bson.parser.BsonParseException;
 import com.xgen.mongot.util.mongodb.CheckedMongoException;
 import com.xgen.mongot.util.mongodb.Errors;
 import java.time.Instant;
@@ -144,34 +147,37 @@ public class AicCreateSearchIndexesCommand implements Command {
       }
 
       // If a requested index conflicts with an existing index (same name but different definition)
-      // we return an error and don't create any of the indexes.
+      // we return an error and don't create any of the indexes. Entries are read without parsing
+      // their definitions, so an existing index this binary can't read still counts as a conflict.
       List<InternalAndExternalDefinition> deduplicatedIndexes = new ArrayList<>();
-      Map<String, IndexDefinition> existingIndexDefinitionsByName =
-          this.authoritativeIndexCatalog.listIndexDefinitions(this.collectionUuid).stream()
+      Map<String, IndexEntry> existingEntriesByName =
+          this.authoritativeIndexCatalog.listIndexes(this.collectionUuid).stream()
               .collect(
                   Collectors.toMap(
-                      IndexDefinition::getName,
+                      entry -> entry.indexKey().indexName(),
                       Function.identity(),
                       (first, second) -> {
                         throw new IllegalStateException(
                             String.format(
                                 "Duplicate index name '%s' in authoritative index catalog",
-                                first.getName()));
+                                first.indexKey().indexName()));
                       },
                       HashMap::new));
       for (InternalAndExternalDefinition newInternalAndExternal : newIndexes) {
         IndexDefinition newIndex = newInternalAndExternal.internal;
-        Optional<IndexDefinition> existingIndex =
-            Optional.ofNullable(existingIndexDefinitionsByName.get(newIndex.getName()));
-        if (existingIndex.isPresent()
-            && !IndexMapper.areEquivalent(existingIndex.get(), newIndex)) {
-          return indexExistsWithDifferentDefinitionError(newIndex);
+        Optional<IndexEntry> existingEntry =
+            Optional.ofNullable(existingEntriesByName.get(newIndex.getName()));
+        if (existingEntry.isPresent()) {
+          Optional<BsonDocument> errorResponse = checkExistingIndex(existingEntry.get(), newIndex);
+          if (errorResponse.isPresent()) {
+            return errorResponse.get();
+          }
         }
 
         // Per spec, do not fail indexes with same name and same definition.
         // However, do not attempt to create an index if it already exists.
         // See http://go/search-index-mgmt-create-index for more detail.
-        if (existingIndex.isEmpty()) {
+        if (existingEntry.isEmpty()) {
           deduplicatedIndexes.add(newInternalAndExternal);
         }
       }
@@ -217,18 +223,20 @@ public class AicCreateSearchIndexesCommand implements Command {
             // initially checked and was added to deduplicatedIndexes, but now does exist,
             // revalidate the index definition for equivalency and throw an error iff they are not
             // equivalent.
-            Optional<IndexDefinition> existingIndex =
-                this.authoritativeIndexCatalog.listIndexDefinitions(this.collectionUuid).stream()
-                    .filter(idx -> idx.getName().equals(indexToCreate.internal.getName()))
+            Optional<IndexEntry> existingEntry =
+                this.authoritativeIndexCatalog.listIndexes(this.collectionUuid).stream()
+                    .filter(
+                        entry ->
+                            entry.indexKey().indexName().equals(indexToCreate.internal.getName()))
                     .findFirst();
-            if (existingIndex.isPresent()
-                && !IndexMapper.areEquivalent(existingIndex.get(), indexToCreate.internal)) {
-              return indexExistsWithDifferentDefinitionError(indexToCreate.internal);
-            }
-            // If index exists with equivalent definition, continue to next index
-            if (existingIndex.isPresent()) {
-              existingIndexDefinitionsByName.put(
-                  indexToCreate.internal.getName(), existingIndex.get());
+            if (existingEntry.isPresent()) {
+              Optional<BsonDocument> errorResponse =
+                  checkExistingIndex(existingEntry.get(), indexToCreate.internal);
+              if (errorResponse.isPresent()) {
+                return errorResponse.get();
+              }
+              // The index exists with an equivalent definition, so continue to the next index.
+              existingEntriesByName.put(indexToCreate.internal.getName(), existingEntry.get());
               continue;
             }
             // If index not found, fall through to raise the error
@@ -245,19 +253,56 @@ public class AicCreateSearchIndexesCommand implements Command {
       List<NamedSearchIndexId> responseData =
           newIndexes.stream()
               .map(
-                  newIndex -> {
-                    IndexDefinition persistedIndex =
-                        existingIndexDefinitionsByName.getOrDefault(
-                            newIndex.internal.getName(), newIndex.internal);
-                    return new NamedSearchIndexId(
-                        persistedIndex.getName(), persistedIndex.getIndexId().toString());
-                  })
+                  newIndex ->
+                      new NamedSearchIndexId(
+                          newIndex.internal.getName(),
+                          Optional.ofNullable(
+                                  existingEntriesByName.get(newIndex.internal.getName()))
+                              .map(IndexEntry::indexId)
+                              .orElse(newIndex.internal.getIndexId())
+                              .toString()))
               .toList();
 
       return new CreateSearchIndexesResponse(responseData).toBson();
     } catch (InvariantException | InvalidIndexDefinitionException | MetadataServiceException e) {
       String message = Objects.requireNonNullElse(e.getMessage(), "unknown error");
       return MessageUtils.createError(Errors.COMMAND_FAILED, message);
+    }
+  }
+
+  /**
+   * Returns the error for creating {@code newIndex} when an index with the same name already
+   * exists, or empty if the existing index has an equivalent definition.
+   */
+  private static Optional<BsonDocument> checkExistingIndex(
+      IndexEntry existingEntry, IndexDefinition newIndex) {
+    Optional<IndexDefinition> existingDefinition = parseDefinition(existingEntry);
+    if (existingDefinition.isEmpty()) {
+      // Without the definition the two can't be compared, so this is never a no-op.
+      return Optional.of(
+          MessageUtils.createError(
+              Errors.INDEX_ALREADY_EXISTS,
+              String.format(
+                  "Index %s already exists (id %s) with a definition this mongot cannot read. "
+                      + "Update it, or drop it first if needed.",
+                  newIndex.getName(), existingEntry.indexId())));
+    }
+    if (!IndexMapper.areEquivalent(existingDefinition.get(), newIndex)) {
+      return Optional.of(indexExistsWithDifferentDefinitionError(newIndex));
+    }
+    return Optional.empty();
+  }
+
+  private static Optional<IndexDefinition> parseDefinition(IndexEntry entry) {
+    try (var parser = BsonDocumentParser.fromRoot(entry.definitionBson()).build()) {
+      return Optional.of(IndexDefinition.fromBson(parser));
+    } catch (BsonParseException e) {
+      LOG.atWarn()
+          .addKeyValue("indexId", entry.indexId())
+          .addKeyValue("indexName", entry.indexKey().indexName())
+          .addKeyValue("parseError", e.getMessage())
+          .log("Existing index with unparsable definition blocks createSearchIndexes");
+      return Optional.empty();
     }
   }
 

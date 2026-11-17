@@ -19,6 +19,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.stream.Stream;
 import org.bson.BsonDocument;
 import org.bson.types.ObjectId;
 import org.slf4j.Logger;
@@ -32,6 +33,20 @@ public final class VectorIndexDefinition implements IndexDefinition {
         Field.builder("fields")
             .classField(VectorIndexFieldDefinition::fromBson)
             .disallowUnknownFields()
+            .asList()
+            .mustNotBeEmpty()
+            .required();
+
+    // Parse-only: fields[*].type from a raw, possibly unreadable, definition. Every element is
+    // read, so an invalid type throws regardless of its position. Required and non-empty, as in
+    // FIELDS.
+    private static final Field.Required<List<VectorIndexFieldDefinition.Type>> FIELD_TYPES =
+        Field.builder(FIELDS.getName())
+            .classField(
+                (DocumentParser parser) ->
+                    parser.getField(VectorIndexFieldDefinition.Fields.TYPE).unwrap(),
+                type -> Check.unreachable("Serialization not supported for FIELD_TYPES"))
+            .allowUnknownFields()
             .asList()
             .mustNotBeEmpty()
             .required();
@@ -583,12 +598,28 @@ public final class VectorIndexDefinition implements IndexDefinition {
         this.getDatabase());
   }
 
+  /**
+   * Whether a raw vector definition is an auto-embedding index, read from {@code fields[*].type}
+   * only and with the same rules as a full parse. Throws if {@code fields} is missing or empty, or
+   * if any element's type is invalid.
+   */
+  public static boolean readIsAutoEmbeddingIndexFromBson(BsonDocument document)
+      throws BsonParseException {
+    try (var parser = BsonDocumentParser.fromRoot(document).allowUnknownFields(true).build()) {
+      return hasAutoEmbeddingFieldType(parser.getField(Fields.FIELD_TYPES).unwrap().stream());
+    }
+  }
+
   private boolean calculateIsAutoEmbeddingIndex(List<VectorIndexFieldDefinition> fields) {
-    return fields.stream()
-        .anyMatch(
-            e ->
-                e.getType() == VectorIndexFieldDefinition.Type.TEXT
-                    || e.getType() == VectorIndexFieldDefinition.Type.AUTO_EMBED);
+    return hasAutoEmbeddingFieldType(fields.stream().map(VectorIndexFieldDefinition::getType));
+  }
+
+  /** Shared by the parsed and raw paths so both decide auto-embedding by the same rule. */
+  private static boolean hasAutoEmbeddingFieldType(Stream<VectorIndexFieldDefinition.Type> types) {
+    return types.anyMatch(
+        type ->
+            type == VectorIndexFieldDefinition.Type.TEXT
+                || type == VectorIndexFieldDefinition.Type.AUTO_EMBED);
   }
 
   private int calculateAutoEmbeddingFeatureVersion(List<VectorIndexFieldDefinition> fields) {

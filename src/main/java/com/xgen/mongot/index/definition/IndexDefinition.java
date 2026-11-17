@@ -238,18 +238,48 @@ public sealed interface IndexDefinition extends DocumentEncodable
 
   /** Returns {@code SEARCH} if {@code type} is missing, and empty if it is invalid. */
   static Optional<Type> getTypeFromBson(BsonDocument document) {
-    try (var parser = BsonDocumentParser.fromRoot(document).allowUnknownFields(true).build()) {
-      return Optional.of(parser.getField(Fields.TYPE).unwrap());
+    try {
+      return Optional.of(readTypeFromBson(document));
     } catch (BsonParseException parseException) {
       return Optional.empty();
     }
   }
 
   static Optional<Long> getDefinitionVersionFromBson(BsonDocument document) {
-    try (var parser = BsonDocumentParser.fromRoot(document).allowUnknownFields(true).build()) {
-      return parser.getField(Fields.DEFINITION_VERSION).unwrap();
+    try {
+      return readDefinitionVersionFromBson(document);
     } catch (BsonParseException parseException) {
       return Optional.empty();
+    }
+  }
+
+  // The read*FromBson methods read one field of a raw definition with the same rules as a full
+  // parse: a missing field gives its default, and a present but invalid field throws.
+
+  static Type readTypeFromBson(BsonDocument document) throws BsonParseException {
+    try (var parser = BsonDocumentParser.fromRoot(document).allowUnknownFields(true).build()) {
+      return parser.getField(Fields.TYPE).unwrap();
+    }
+  }
+
+  static Optional<ViewDefinition> readViewFromBson(BsonDocument document)
+      throws BsonParseException {
+    try (var parser = BsonDocumentParser.fromRoot(document).allowUnknownFields(true).build()) {
+      return parser.getField(Fields.VIEW).unwrap();
+    }
+  }
+
+  static Optional<Long> readDefinitionVersionFromBson(BsonDocument document)
+      throws BsonParseException {
+    try (var parser = BsonDocumentParser.fromRoot(document).allowUnknownFields(true).build()) {
+      return parser.getField(Fields.DEFINITION_VERSION).unwrap();
+    }
+  }
+
+  static Optional<Long> readMaterializedViewNameFormatVersionFromBson(BsonDocument document)
+      throws BsonParseException {
+    try (var parser = BsonDocumentParser.fromRoot(document).allowUnknownFields(true).build()) {
+      return parser.getField(Fields.MATERIALIZED_VIEW_NAME_FORMAT_VERSION).unwrap();
     }
   }
 

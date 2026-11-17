@@ -15,6 +15,7 @@ import com.xgen.mongot.index.definition.IndexDefinition;
 import com.xgen.mongot.index.definition.InvalidIndexDefinitionException;
 import com.xgen.mongot.index.definition.SearchIndexDefinition;
 import com.xgen.mongot.index.definition.VectorIndexDefinition;
+import com.xgen.mongot.index.definition.ViewDefinition;
 import com.xgen.mongot.index.definition.config.IndexDefinitionConfig;
 import com.xgen.mongot.server.command.Command;
 import com.xgen.mongot.server.command.management.definition.UpdateSearchIndexCommandDefinition;
@@ -23,7 +24,6 @@ import com.xgen.mongot.server.command.management.definition.common.UserViewDefin
 import com.xgen.mongot.server.command.management.util.IndexMapper;
 import com.xgen.mongot.server.message.MessageUtils;
 import com.xgen.mongot.util.Check;
-import com.xgen.mongot.util.bson.parser.BsonDocumentParser;
 import com.xgen.mongot.util.bson.parser.BsonParseException;
 import com.xgen.mongot.util.mongodb.CheckedMongoException;
 import com.xgen.mongot.util.mongodb.Errors;
@@ -132,21 +132,42 @@ public class AicUpdateSearchIndexCommand implements Command {
                 idType, idValue, this.db, viewName.orElse(this.collectionName)));
       }
 
-      IndexDefinition oldIndex;
-      try (var parser = BsonDocumentParser.fromRoot(matchingEntry.get().definitionBson()).build()) {
-        oldIndex = IndexDefinition.fromBson(parser);
+      // The old definition is never fully parsed, so an update can replace one this binary can't
+      // read. Identity comes from the entry; each carried value is read on its own, and a value
+      // that is present but unreadable fails the update rather than being defaulted.
+      IndexEntry entry = matchingEntry.get();
+      BsonDocument oldDefinition = entry.definitionBson();
+      IndexDefinition.Type oldType;
+      Optional<ViewDefinition> oldView;
+      Optional<Long> oldDefinitionVersion;
+      Optional<Long> oldMaterializedViewNameFormatVersion;
+      boolean oldIsAutoEmbeddingVectorIndex;
+      try {
+        oldType = IndexDefinition.readTypeFromBson(oldDefinition);
+        oldView = IndexDefinition.readViewFromBson(oldDefinition);
+        oldDefinitionVersion = IndexDefinition.readDefinitionVersionFromBson(oldDefinition);
+        oldMaterializedViewNameFormatVersion =
+            IndexDefinition.readMaterializedViewNameFormatVersionFromBson(oldDefinition);
+        oldIsAutoEmbeddingVectorIndex =
+            oldType == IndexDefinition.Type.VECTOR_SEARCH
+                && VectorIndexDefinition.readIsAutoEmbeddingIndexFromBson(oldDefinition);
       } catch (BsonParseException e) {
         LOG.atWarn()
-            .addKeyValue("indexEntry", matchingEntry.get())
+            .addKeyValue("indexId", entry.indexId())
+            .addKeyValue("indexName", entry.indexKey().indexName())
+            .addKeyValue("parseError", e.getMessage())
             .setCause(e)
             .log("Index definition is stored in an unrecognized format and cannot be updated");
         return MessageUtils.createError(
             Errors.COMMAND_FAILED,
-            "Index definition is stored in an unrecognized format and cannot be updated.");
+            "Index definition is stored in an unrecognized format and cannot be updated. Drop and "
+                + "recreate the index if needed. Parse error: "
+                + e.getMessage());
       }
+
       UserIndexDefinition newUserDefinition;
       try {
-        newUserDefinition = this.definition.indexDefinition(oldIndex.getType());
+        newUserDefinition = this.definition.indexDefinition(oldType);
       } catch (BsonParseException e) {
         // The requested definition is client input, so a definition that cannot be parsed is a
         // client error rather than an internal failure; report it like the other definition-level
@@ -156,18 +177,18 @@ public class AicUpdateSearchIndexCommand implements Command {
 
       IndexDefinition newIndex =
           IndexMapper.toInternal(
-              oldIndex.getName(),
-              Optional.of(oldIndex.getIndexId()),
+              entry.indexKey().indexName(),
+              Optional.of(entry.indexId()),
               newUserDefinition,
-              oldIndex.getCollectionUuid(),
+              entry.indexKey().collectionUuid(),
               this.db,
               this.collectionName,
-              oldIndex.getView(),
-              oldIndex.getDefinitionVersion().map(old -> old + 1).orElse(1L),
+              oldView,
+              oldDefinitionVersion.map(old -> old + 1).orElse(1L),
               Instant.now(),
-              oldIndex.getMaterializedViewNameFormatVersion());
+              oldMaterializedViewNameFormatVersion);
 
-      if (oldIndex.getType() != newIndex.getType()) {
+      if (oldType != newIndex.getType()) {
         // Can't switch between search/vector indexes via an update.
         return MessageUtils.createError(
             Errors.INVALID_INDEX_SPECIFICATION_OPTION, "An index's type cannot be changed");
@@ -177,7 +198,7 @@ public class AicUpdateSearchIndexCommand implements Command {
       var searchList = new ArrayList<SearchIndexDefinition>();
       var vectorList = new ArrayList<VectorIndexDefinition>();
       allIndexes.stream()
-          .filter(definition -> !definition.getIndexId().equals(oldIndex.getIndexId()))
+          .filter(definition -> !definition.getIndexId().equals(entry.indexId()))
           .forEach(
               definition -> {
                 switch (definition) {
@@ -215,23 +236,19 @@ public class AicUpdateSearchIndexCommand implements Command {
       // create workflow; the catalog/analyzer invariants below return COMMAND_FAILED on create
       // and update alike.
       try {
-        if (oldIndex instanceof VectorIndexDefinition oldVector
-            && newIndex instanceof VectorIndexDefinition newVector) {
-          AutoEmbeddingIndexValidator.validateNoAutoEmbeddingTypeConversion(oldVector, newVector);
-          if (newVector.isAutoEmbeddingIndex()) {
-            AutoEmbeddingIndexValidator.validate(newVector);
+        switch (newIndex) {
+          case VectorIndexDefinition newVector -> {
+            AutoEmbeddingIndexValidator.validateNoAutoEmbeddingTypeConversion(
+                oldIsAutoEmbeddingVectorIndex, newVector);
+            if (newVector.isAutoEmbeddingIndex()) {
+              AutoEmbeddingIndexValidator.validate(newVector);
+            }
           }
-        } else if (oldIndex instanceof SearchIndexDefinition
-            && newIndex instanceof SearchIndexDefinition newSearch) {
-          if (newSearch.isAutoEmbeddingIndex()) {
-            AutoEmbeddingIndexValidator.validate(newSearch);
+          case SearchIndexDefinition newSearch -> {
+            if (newSearch.isAutoEmbeddingIndex()) {
+              AutoEmbeddingIndexValidator.validate(newSearch);
+            }
           }
-        } else {
-          throw new IllegalStateException(
-              "Cannot compare index definitions of different types: "
-                  + oldIndex.getClass().getSimpleName()
-                  + " vs "
-                  + newIndex.getClass().getSimpleName());
         }
       } catch (InvalidIndexDefinitionException e) {
         return MessageUtils.createError(Errors.BAD_VALUE, e.getMessage());

@@ -47,6 +47,7 @@ import com.xgen.mongot.index.definition.VectorFieldSpecification;
 import com.xgen.mongot.index.definition.VectorIndexCapabilities;
 import com.xgen.mongot.index.definition.VectorIndexDefinition;
 import com.xgen.mongot.index.definition.VectorIndexingAlgorithm;
+import com.xgen.mongot.index.definition.ViewDefinition;
 import com.xgen.mongot.index.definition.config.IndexDefinitionConfig;
 import com.xgen.mongot.index.query.sort.MongotSortField;
 import com.xgen.mongot.index.query.sort.Sort;
@@ -73,7 +74,10 @@ import com.xgen.testing.mongot.server.command.management.definition.UserVectorIn
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import org.bson.BsonArray;
 import org.bson.BsonDocument;
+import org.bson.BsonInt32;
+import org.bson.BsonString;
 import org.bson.types.ObjectId;
 import org.jetbrains.annotations.NotNull;
 import org.junit.AfterClass;
@@ -1201,37 +1205,274 @@ public class AicUpdateSearchIndexCommandTest {
   }
 
   @Test
-  public void testUnparsableDefinitionReturnsCommandFailed() throws MetadataServiceException {
+  public void update_oldDefinitionWithUnknownField_replacesItWithCarriedFields()
+      throws MetadataServiceException {
     var mockAic = mock(AuthoritativeIndexCatalog.class);
-
     var indexId = new ObjectId();
-    // Store a definitionBson that cannot be parsed as an IndexDefinition (missing required fields)
-    BsonDocument unparsableBson = new BsonDocument();
+    ViewDefinition view =
+        ViewDefinition.existing(
+            "myView", List.of(new BsonDocument("$set", new BsonDocument("a", new BsonInt32(1)))));
+    BsonDocument oldDefinition =
+        SearchIndexDefinitionBuilder.builder()
+            .database(DATABASE_NAME)
+            .collectionUuid(COLLECTION_UUID)
+            .lastObservedCollectionName(COLLECTION_NAME)
+            .indexId(indexId)
+            .name(INDEX_NAME)
+            .view(view)
+            .dynamicMapping()
+            .definitionVersion(2L)
+            .materializedViewNameFormatVersion(3L)
+            .build()
+            .toBson()
+            .append("fieldFromTheFuture", new BsonInt32(1));
+    when(mockAic.listIndexes(COLLECTION_UUID))
+        .thenReturn(List.of(entryWithDefinition(indexId, oldDefinition)));
+
+    BsonDocument response = makeTarget(mockAic, dynamicSearchUpdate()).run();
+
+    assertEquals(1, response.getInt32("ok").getValue());
+    ArgumentCaptor<SearchIndexDefinition> captor =
+        ArgumentCaptor.forClass(SearchIndexDefinition.class);
+    verify(mockAic)
+        .updateIndex(
+            eq(new AuthoritativeIndexKey(COLLECTION_UUID, INDEX_NAME)), captor.capture(), any());
+    assertEquals(indexId, captor.getValue().getIndexId());
+    assertEquals(INDEX_NAME, captor.getValue().getName());
+    assertEquals(Optional.of(3L), captor.getValue().getDefinitionVersion());
+    assertEquals(Optional.of(view), captor.getValue().getView());
+    assertEquals(Optional.of(3L), captor.getValue().getMaterializedViewNameFormatVersion());
+  }
+
+  @Test
+  public void update_oldDefinitionVersionNotANumber_failsWithoutWriting()
+      throws MetadataServiceException {
+    assertUpdateFailsWithoutWriting(
+        readableOldDefinition().append("definitionVersion", new BsonString("three")));
+  }
+
+  @Test
+  public void update_oldTypeUnknown_failsWithoutWriting() throws MetadataServiceException {
+    assertUpdateFailsWithoutWriting(
+        readableOldDefinition().append("type", new BsonString("futureType")));
+  }
+
+  @Test
+  public void update_oldViewNotADocument_failsWithoutWriting() throws MetadataServiceException {
+    assertUpdateFailsWithoutWriting(
+        readableOldDefinition().append("view", new BsonString("notAView")));
+  }
+
+  @Test
+  public void update_oldMaterializedViewNameFormatVersionNotANumber_failsWithoutWriting()
+      throws MetadataServiceException {
+    assertUpdateFailsWithoutWriting(
+        readableOldDefinition().append("materializedViewNameFormatVersion", new BsonString("one")));
+  }
+
+  @Test
+  public void update_oldVectorFieldTypeUnknownAfterAutoEmbedField_failsWithoutWriting()
+      throws MetadataServiceException {
+    assertUpdateFailsWithoutWriting(
+        new BsonDocument("type", new BsonString("vectorSearch"))
+            .append(
+                "fields",
+                new BsonArray(
+                    List.of(
+                        new BsonDocument("type", new BsonString("autoEmbed"))
+                            .append("path", new BsonString(VECTOR_PATH)),
+                        new BsonDocument("type", new BsonString("futureFieldType"))
+                            .append("path", new BsonString(VECTOR_PATH))))));
+  }
+
+  @Test
+  public void update_oldVectorDefinitionWithoutFields_failsWithoutWriting()
+      throws MetadataServiceException {
+    assertUpdateFailsWithoutWriting(new BsonDocument("type", new BsonString("vectorSearch")));
+  }
+
+  @Test
+  public void update_oldVectorDefinitionWithEmptyFields_failsWithoutWriting()
+      throws MetadataServiceException {
+    assertUpdateFailsWithoutWriting(
+        new BsonDocument("type", new BsonString("vectorSearch")).append("fields", new BsonArray()));
+  }
+
+  @Test
+  public void update_unreadableAutoEmbedVectorToPlainVector_rejected()
+      throws MetadataServiceException {
+    String storedModel = "aic-update-unreadable-model";
+    registerTestModel(storedModel);
+    var mockAic = mock(AuthoritativeIndexCatalog.class);
+    var indexId = new ObjectId();
+    BsonDocument oldDefinition =
+        VectorIndexDefinitionBuilder.builder()
+            .database(DATABASE_NAME)
+            .collectionUuid(COLLECTION_UUID)
+            .lastObservedCollectionName(COLLECTION_NAME)
+            .indexId(indexId)
+            .name(VECTOR_INDEX_NAME)
+            .indexFeatureVersion(VectorIndexCapabilities.CURRENT_FEATURE_VERSION)
+            .withAutoEmbedField(VECTOR_PATH, storedModel)
+            .build()
+            .toBson()
+            .append("fieldFromTheFuture", new BsonInt32(1));
     when(mockAic.listIndexes(COLLECTION_UUID))
         .thenReturn(
             List.of(
                 new IndexEntry(
-                    new AuthoritativeIndexKey(COLLECTION_UUID, INDEX_NAME),
+                    new AuthoritativeIndexKey(COLLECTION_UUID, VECTOR_INDEX_NAME),
                     indexId,
                     1,
-                    unparsableBson,
+                    oldDefinition,
                     Optional.empty())));
-
     var updateDefinition =
         (UpdateSearchIndexCommandDefinition)
             ManageSearchIndexCommandDefinitionBuilder.updateIndex()
-                .withIndexName(INDEX_NAME)
+                .withIndexName(VECTOR_INDEX_NAME)
                 .withDefinition(
-                    UserSearchIndexDefinitionBuilder.builder()
-                        .mappings(DocumentFieldDefinitionBuilder.builder().dynamic(true))
+                    UserVectorIndexDefinitionBuilder.builder()
+                        .setFields(
+                            List.of(
+                                new VectorDataFieldDefinition(
+                                    FieldPath.parse(VECTOR_PATH),
+                                    new VectorFieldSpecification(
+                                        VECTOR_DIMENSIONS,
+                                        VECTOR_SIMILARITY,
+                                        VECTOR_QUANTIZATION,
+                                        new VectorIndexingAlgorithm.HnswIndexingAlgorithm()))))
                         .build())
                 .buildSearchIndexCommand();
 
-    var command = makeTarget(mockAic, updateDefinition);
-    var response = command.run();
+    BsonDocument response = makeTarget(mockAic, updateDefinition).run();
+
+    assertEquals(Errors.BAD_VALUE.code, response.getInt32("code").getValue());
+    assertTrue(response.getString("errmsg").getValue().contains("cannot convert"));
+    verify(mockAic, never()).updateIndex(any(), any(), any());
+  }
+
+  @Test
+  public void update_unreadablePlainVectorToPlainVector_succeeds() throws MetadataServiceException {
+    var mockAic = mock(AuthoritativeIndexCatalog.class);
+    var indexId = new ObjectId();
+    BsonDocument oldDefinition =
+        VectorIndexDefinitionBuilder.builder()
+            .database(DATABASE_NAME)
+            .collectionUuid(COLLECTION_UUID)
+            .lastObservedCollectionName(COLLECTION_NAME)
+            .indexId(indexId)
+            .name(VECTOR_INDEX_NAME)
+            .indexFeatureVersion(VectorIndexCapabilities.CURRENT_FEATURE_VERSION)
+            .withVectorFieldDefaultOptions(
+                VECTOR_PATH, VECTOR_DIMENSIONS, VECTOR_SIMILARITY, VECTOR_QUANTIZATION)
+            .withDefinitionVersion(Optional.of(1L))
+            .build()
+            .toBson()
+            .append("fieldFromTheFuture", new BsonInt32(1));
+    when(mockAic.listIndexes(COLLECTION_UUID))
+        .thenReturn(
+            List.of(
+                new IndexEntry(
+                    new AuthoritativeIndexKey(COLLECTION_UUID, VECTOR_INDEX_NAME),
+                    indexId,
+                    1,
+                    oldDefinition,
+                    Optional.empty())));
+    var updateDefinition =
+        (UpdateSearchIndexCommandDefinition)
+            ManageSearchIndexCommandDefinitionBuilder.updateIndex()
+                .withIndexName(VECTOR_INDEX_NAME)
+                .withDefinition(
+                    UserVectorIndexDefinitionBuilder.builder()
+                        .addVectorField(
+                            VECTOR_DIMENSIONS + 1,
+                            VECTOR_SIMILARITY,
+                            VECTOR_QUANTIZATION,
+                            VECTOR_PATH)
+                        .build())
+                .buildSearchIndexCommand();
+
+    BsonDocument response = makeTarget(mockAic, updateDefinition).run();
+
+    assertEquals(1, response.getInt32("ok").getValue());
+    ArgumentCaptor<VectorIndexDefinition> captor =
+        ArgumentCaptor.forClass(VectorIndexDefinition.class);
+    verify(mockAic)
+        .updateIndex(
+            eq(new AuthoritativeIndexKey(COLLECTION_UUID, VECTOR_INDEX_NAME)),
+            captor.capture(),
+            any());
+    assertEquals(indexId, captor.getValue().getIndexId());
+    assertEquals(Optional.of(2L), captor.getValue().getDefinitionVersion());
+    assertFalse(captor.getValue().isAutoEmbeddingIndex());
+    assertFalse(captor.getValue().toBson().containsKey("fieldFromTheFuture"));
+  }
+
+  @Test
+  public void update_emptyOldDefinition_replacesItWithDefaults() throws MetadataServiceException {
+    var mockAic = mock(AuthoritativeIndexCatalog.class);
+    var indexId = new ObjectId();
+    when(mockAic.listIndexes(COLLECTION_UUID))
+        .thenReturn(List.of(entryWithDefinition(indexId, new BsonDocument())));
+
+    BsonDocument response = makeTarget(mockAic, dynamicSearchUpdate()).run();
+
+    assertEquals(1, response.getInt32("ok").getValue());
+    ArgumentCaptor<SearchIndexDefinition> captor =
+        ArgumentCaptor.forClass(SearchIndexDefinition.class);
+    verify(mockAic)
+        .updateIndex(
+            eq(new AuthoritativeIndexKey(COLLECTION_UUID, INDEX_NAME)), captor.capture(), any());
+    assertEquals(indexId, captor.getValue().getIndexId());
+    assertEquals(Optional.of(1L), captor.getValue().getDefinitionVersion());
+    assertEquals(Optional.empty(), captor.getValue().getView());
+  }
+
+  /**
+   * A carried field that is present but unreadable must fail the update rather than be defaulted.
+   */
+  private static void assertUpdateFailsWithoutWriting(BsonDocument oldDefinition)
+      throws MetadataServiceException {
+    var mockAic = mock(AuthoritativeIndexCatalog.class);
+    when(mockAic.listIndexes(COLLECTION_UUID))
+        .thenReturn(List.of(entryWithDefinition(new ObjectId(), oldDefinition)));
+
+    BsonDocument response = makeTarget(mockAic, dynamicSearchUpdate()).run();
 
     assertEquals(Errors.COMMAND_FAILED.code, response.getInt32("code").getValue());
     assertTrue(response.getString("errmsg").getValue().contains("unrecognized format"));
     verify(mockAic, never()).updateIndex(any(), any(), any());
+  }
+
+  private static BsonDocument readableOldDefinition() {
+    return SearchIndexDefinitionBuilder.builder()
+        .database(DATABASE_NAME)
+        .collectionUuid(COLLECTION_UUID)
+        .lastObservedCollectionName(COLLECTION_NAME)
+        .indexId(new ObjectId())
+        .name(INDEX_NAME)
+        .dynamicMapping()
+        .build()
+        .toBson();
+  }
+
+  private static IndexEntry entryWithDefinition(ObjectId indexId, BsonDocument definition) {
+    return new IndexEntry(
+        new AuthoritativeIndexKey(COLLECTION_UUID, INDEX_NAME),
+        indexId,
+        1,
+        definition,
+        Optional.empty());
+  }
+
+  private static UpdateSearchIndexCommandDefinition dynamicSearchUpdate() {
+    return (UpdateSearchIndexCommandDefinition)
+        ManageSearchIndexCommandDefinitionBuilder.updateIndex()
+            .withIndexName(INDEX_NAME)
+            .withDefinition(
+                UserSearchIndexDefinitionBuilder.builder()
+                    .mappings(DocumentFieldDefinitionBuilder.builder().dynamic(true))
+                    .build())
+            .buildSearchIndexCommand();
   }
 }

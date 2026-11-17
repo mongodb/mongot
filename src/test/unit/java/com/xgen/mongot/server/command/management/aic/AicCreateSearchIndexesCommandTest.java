@@ -33,6 +33,7 @@ import com.xgen.mongot.catalogservice.CatalogAccessGuard;
 import com.xgen.mongot.catalogservice.MetadataServiceException;
 import com.xgen.mongot.catalogservice.TopologyMismatchException;
 import com.xgen.mongot.catalogservice.schema.AuthoritativeIndexKey;
+import com.xgen.mongot.catalogservice.schema.IndexEntry;
 import com.xgen.mongot.index.definition.IndexDefinition;
 import com.xgen.mongot.index.definition.SearchIndexCapabilities;
 import com.xgen.mongot.index.definition.SearchIndexDefinition;
@@ -59,6 +60,7 @@ import com.xgen.testing.mongot.server.command.management.definition.ManageSearch
 import java.util.List;
 import java.util.Optional;
 import org.bson.BsonDocument;
+import org.bson.BsonInt32;
 import org.bson.types.ObjectId;
 import org.junit.AfterClass;
 import org.junit.BeforeClass;
@@ -181,17 +183,18 @@ public class AicCreateSearchIndexesCommandTest {
   public void testDedupeExistingIndexes() throws MetadataServiceException {
     var mockAic = mock(AuthoritativeIndexCatalog.class);
     ObjectId existingIndexId = new ObjectId();
-    when(mockAic.listIndexDefinitions(COLLECTION_UUID))
+    when(mockAic.listIndexes(COLLECTION_UUID))
         .thenReturn(
-            List.of(
-                SearchIndexDefinitionBuilder.builder()
-                    .indexId(existingIndexId)
-                    .database(DATABASE_NAME)
-                    .collectionUuid(COLLECTION_UUID)
-                    .name(INDEX_NAME)
-                    .lastObservedCollectionName(COLLECTION_NAME)
-                    .dynamicMapping()
-                    .build()));
+            entriesOf(
+                List.of(
+                    SearchIndexDefinitionBuilder.builder()
+                        .indexId(existingIndexId)
+                        .database(DATABASE_NAME)
+                        .collectionUuid(COLLECTION_UUID)
+                        .name(INDEX_NAME)
+                        .lastObservedCollectionName(COLLECTION_NAME)
+                        .dynamicMapping()
+                        .build())));
 
     CreateSearchIndexesCommandDefinition definition =
         (CreateSearchIndexesCommandDefinition)
@@ -225,25 +228,26 @@ public class AicCreateSearchIndexesCommandTest {
   public void testDuplicateIndexNamesInCatalogThrowsIllegalStateException()
       throws MetadataServiceException {
     var mockAic = mock(AuthoritativeIndexCatalog.class);
-    when(mockAic.listIndexDefinitions(COLLECTION_UUID))
+    when(mockAic.listIndexes(COLLECTION_UUID))
         .thenReturn(
-            List.of(
-                SearchIndexDefinitionBuilder.builder()
-                    .indexId(new ObjectId())
-                    .database(DATABASE_NAME)
-                    .collectionUuid(COLLECTION_UUID)
-                    .name(INDEX_NAME)
-                    .lastObservedCollectionName(COLLECTION_NAME)
-                    .dynamicMapping()
-                    .build(),
-                SearchIndexDefinitionBuilder.builder()
-                    .indexId(new ObjectId())
-                    .database(DATABASE_NAME)
-                    .collectionUuid(COLLECTION_UUID)
-                    .name(INDEX_NAME)
-                    .lastObservedCollectionName(COLLECTION_NAME)
-                    .dynamicMapping()
-                    .build()));
+            entriesOf(
+                List.of(
+                    SearchIndexDefinitionBuilder.builder()
+                        .indexId(new ObjectId())
+                        .database(DATABASE_NAME)
+                        .collectionUuid(COLLECTION_UUID)
+                        .name(INDEX_NAME)
+                        .lastObservedCollectionName(COLLECTION_NAME)
+                        .dynamicMapping()
+                        .build(),
+                    SearchIndexDefinitionBuilder.builder()
+                        .indexId(new ObjectId())
+                        .database(DATABASE_NAME)
+                        .collectionUuid(COLLECTION_UUID)
+                        .name(INDEX_NAME)
+                        .lastObservedCollectionName(COLLECTION_NAME)
+                        .dynamicMapping()
+                        .build())));
 
     CreateSearchIndexesCommandDefinition definition =
         (CreateSearchIndexesCommandDefinition)
@@ -271,17 +275,18 @@ public class AicCreateSearchIndexesCommandTest {
       throws MetadataServiceException {
     var mockAic = mock(AuthoritativeIndexCatalog.class);
     ObjectId existingIndexId = new ObjectId();
-    when(mockAic.listIndexDefinitions(COLLECTION_UUID))
+    when(mockAic.listIndexes(COLLECTION_UUID))
         .thenReturn(
-            List.of(
-                SearchIndexDefinitionBuilder.builder()
-                    .indexId(existingIndexId)
-                    .database(DATABASE_NAME)
-                    .collectionUuid(COLLECTION_UUID)
-                    .name(INDEX_NAME)
-                    .lastObservedCollectionName(COLLECTION_NAME)
-                    .dynamicMapping()
-                    .build()));
+            entriesOf(
+                List.of(
+                    SearchIndexDefinitionBuilder.builder()
+                        .indexId(existingIndexId)
+                        .database(DATABASE_NAME)
+                        .collectionUuid(COLLECTION_UUID)
+                        .name(INDEX_NAME)
+                        .lastObservedCollectionName(COLLECTION_NAME)
+                        .dynamicMapping()
+                        .build())));
 
     CreateSearchIndexesCommandDefinition definition =
         (CreateSearchIndexesCommandDefinition)
@@ -325,24 +330,25 @@ public class AicCreateSearchIndexesCommandTest {
   @Test
   public void testExistingIndexesDifferentDefinitionThrowsError() throws MetadataServiceException {
     var mockAic = mock(AuthoritativeIndexCatalog.class);
-    when(mockAic.listIndexDefinitions(COLLECTION_UUID))
+    when(mockAic.listIndexes(COLLECTION_UUID))
         .thenReturn(
-            List.of(
-                SearchIndexDefinitionBuilder.builder()
-                    .indexId(new ObjectId())
-                    .database(DATABASE_NAME)
-                    .collectionUuid(COLLECTION_UUID)
-                    .name(INDEX_NAME)
-                    .lastObservedCollectionName(COLLECTION_NAME)
-                    .mappings(
-                        DocumentFieldDefinitionBuilder.builder()
-                            .field(
-                                "subdoc",
-                                FieldDefinitionBuilder.builder()
-                                    .string(StringFieldDefinitionBuilder.builder().build())
-                                    .build())
-                            .build())
-                    .build()));
+            entriesOf(
+                List.of(
+                    SearchIndexDefinitionBuilder.builder()
+                        .indexId(new ObjectId())
+                        .database(DATABASE_NAME)
+                        .collectionUuid(COLLECTION_UUID)
+                        .name(INDEX_NAME)
+                        .lastObservedCollectionName(COLLECTION_NAME)
+                        .mappings(
+                            DocumentFieldDefinitionBuilder.builder()
+                                .field(
+                                    "subdoc",
+                                    FieldDefinitionBuilder.builder()
+                                        .string(StringFieldDefinitionBuilder.builder().build())
+                                        .build())
+                                .build())
+                        .build())));
 
     CreateSearchIndexesCommandDefinition definition =
         (CreateSearchIndexesCommandDefinition)
@@ -380,17 +386,18 @@ public class AicCreateSearchIndexesCommandTest {
     ObjectId existingIndexId = new ObjectId();
     doReturn(
             List.of(),
-            List.of(
-                SearchIndexDefinitionBuilder.builder()
-                    .indexId(existingIndexId)
-                    .database(DATABASE_NAME)
-                    .collectionUuid(COLLECTION_UUID)
-                    .name(INDEX_NAME)
-                    .lastObservedCollectionName(COLLECTION_NAME)
-                    .mappings(DocumentFieldDefinitionBuilder.builder().dynamic(true).build())
-                    .build()))
+            entriesOf(
+                List.of(
+                    SearchIndexDefinitionBuilder.builder()
+                        .indexId(existingIndexId)
+                        .database(DATABASE_NAME)
+                        .collectionUuid(COLLECTION_UUID)
+                        .name(INDEX_NAME)
+                        .lastObservedCollectionName(COLLECTION_NAME)
+                        .mappings(DocumentFieldDefinitionBuilder.builder().dynamic(true).build())
+                        .build())))
         .when(mockAic)
-        .listIndexDefinitions(COLLECTION_UUID);
+        .listIndexes(COLLECTION_UUID);
     doThrow(
             MetadataServiceException.createFailed(
                 new MongoWriteException(
@@ -430,24 +437,25 @@ public class AicCreateSearchIndexesCommandTest {
     var mockAic = mock(AuthoritativeIndexCatalog.class);
     doReturn(
             List.of(),
-            List.of(
-                SearchIndexDefinitionBuilder.builder()
-                    .indexId(new ObjectId())
-                    .database(DATABASE_NAME)
-                    .collectionUuid(COLLECTION_UUID)
-                    .name(INDEX_NAME)
-                    .lastObservedCollectionName(COLLECTION_NAME)
-                    .mappings(
-                        DocumentFieldDefinitionBuilder.builder()
-                            .field(
-                                "subdoc",
-                                FieldDefinitionBuilder.builder()
-                                    .string(StringFieldDefinitionBuilder.builder().build())
-                                    .build())
-                            .build())
-                    .build()))
+            entriesOf(
+                List.of(
+                    SearchIndexDefinitionBuilder.builder()
+                        .indexId(new ObjectId())
+                        .database(DATABASE_NAME)
+                        .collectionUuid(COLLECTION_UUID)
+                        .name(INDEX_NAME)
+                        .lastObservedCollectionName(COLLECTION_NAME)
+                        .mappings(
+                            DocumentFieldDefinitionBuilder.builder()
+                                .field(
+                                    "subdoc",
+                                    FieldDefinitionBuilder.builder()
+                                        .string(StringFieldDefinitionBuilder.builder().build())
+                                        .build())
+                                .build())
+                        .build())))
         .when(mockAic)
-        .listIndexDefinitions(COLLECTION_UUID);
+        .listIndexes(COLLECTION_UUID);
     doThrow(
             MetadataServiceException.createFailed(
                 new MongoWriteException(
@@ -479,10 +487,48 @@ public class AicCreateSearchIndexesCommandTest {
   }
 
   @Test
+  public void createSearchIndexes_nameOfEntryWithUnreadableDefinition_returnsAlreadyExistsWithId()
+      throws MetadataServiceException {
+    var mockAic = mock(AuthoritativeIndexCatalog.class);
+    ObjectId existingIndexId = new ObjectId();
+    when(mockAic.listIndexes(COLLECTION_UUID))
+        .thenReturn(List.of(entryWithUnreadableDefinition(existingIndexId)));
+
+    var response = createDynamicIndex(mockAic).run();
+
+    assertEquals(Errors.INDEX_ALREADY_EXISTS.code, response.getInt32("code").getValue());
+    assertTrue(response.getString("errmsg").getValue().contains(existingIndexId.toHexString()));
+    verify(mockAic, never()).createIndex(any(), any(), any());
+  }
+
+  @Test
+  public void createSearchIndexes_concurrentEntryWithUnreadableDefinition_returnsAlreadyExists()
+      throws MetadataServiceException {
+    var mockAic = mock(AuthoritativeIndexCatalog.class);
+    ObjectId existingIndexId = new ObjectId();
+    // Absent at the first check, then present when the duplicate-key error is re-checked.
+    doReturn(List.of(), List.of(entryWithUnreadableDefinition(existingIndexId)))
+        .when(mockAic)
+        .listIndexes(COLLECTION_UUID);
+    doThrow(
+            MetadataServiceException.createFailed(
+                new MongoWriteException(
+                    new WriteError(11000, "duplicate key", new BsonDocument()),
+                    new ServerAddress("localhost"))))
+        .when(mockAic)
+        .createIndex(eq(new AuthoritativeIndexKey(COLLECTION_UUID, INDEX_NAME)), any(), any());
+
+    var response = createDynamicIndex(mockAic).run();
+
+    assertEquals(Errors.INDEX_ALREADY_EXISTS.code, response.getInt32("code").getValue());
+    assertTrue(response.getString("errmsg").getValue().contains(existingIndexId.toHexString()));
+  }
+
+  @Test
   public void testNonMetadataServiceExceptionDuringCreateIndexFails()
       throws MetadataServiceException {
     var mockAic = mock(AuthoritativeIndexCatalog.class);
-    when(mockAic.listIndexDefinitions(COLLECTION_UUID)).thenReturn(List.of());
+    when(mockAic.listIndexes(COLLECTION_UUID)).thenReturn(List.of());
 
     doThrow(new RuntimeException("Connection timeout to metadata service"))
         .when(mockAic)
@@ -517,7 +563,7 @@ public class AicCreateSearchIndexesCommandTest {
   public void testNonDuplicateKeyMetadataServiceExceptionDuringCreateIndexFails()
       throws MetadataServiceException {
     var mockAic = mock(AuthoritativeIndexCatalog.class);
-    when(mockAic.listIndexDefinitions(COLLECTION_UUID)).thenReturn(List.of());
+    when(mockAic.listIndexes(COLLECTION_UUID)).thenReturn(List.of());
 
     // Simulate a non-duplicate-key write error (e.g., write concern error)
     var failedException =
@@ -556,7 +602,7 @@ public class AicCreateSearchIndexesCommandTest {
   @Test
   public void testPartialFailureWithMultipleIndexes() throws MetadataServiceException {
     var mockAic = mock(AuthoritativeIndexCatalog.class);
-    when(mockAic.listIndexDefinitions(COLLECTION_UUID)).thenReturn(List.of());
+    when(mockAic.listIndexes(COLLECTION_UUID)).thenReturn(List.of());
 
     // Create a definition with two indexes
     CreateSearchIndexesCommandDefinition definition =
@@ -810,7 +856,7 @@ public class AicCreateSearchIndexesCommandTest {
       throws BsonParseException, MetadataServiceException {
     EmbeddingModelCatalogTestUtils.registerAutoEmbedModel(AE_MODEL);
     var mockAic = mock(AuthoritativeIndexCatalog.class);
-    when(mockAic.listIndexDefinitions(COLLECTION_UUID)).thenReturn(List.of());
+    when(mockAic.listIndexes(COLLECTION_UUID)).thenReturn(List.of());
 
     NamedSearchIndex index;
     try (var parser =
@@ -922,7 +968,7 @@ public class AicCreateSearchIndexesCommandTest {
   private void failsWithBadValue(String expectedMessagePart, BsonDocument indexDefinition)
       throws BsonParseException, MetadataServiceException {
     var mockAic = mock(AuthoritativeIndexCatalog.class);
-    when(mockAic.listIndexDefinitions(COLLECTION_UUID)).thenReturn(List.of());
+    when(mockAic.listIndexes(COLLECTION_UUID)).thenReturn(List.of());
 
     NamedSearchIndex index;
     try (var parser = BsonDocumentParser.fromRoot(indexDefinition).build()) {
@@ -968,7 +1014,7 @@ public class AicCreateSearchIndexesCommandTest {
   private void failsWithCommandFailed(String expectedMessage, BsonDocument indexDefinition)
       throws BsonParseException, MetadataServiceException {
     var mockAic = mock(AuthoritativeIndexCatalog.class);
-    when(mockAic.listIndexDefinitions(COLLECTION_UUID)).thenReturn(List.of());
+    when(mockAic.listIndexes(COLLECTION_UUID)).thenReturn(List.of());
 
     NamedSearchIndex index;
     try (var parser = BsonDocumentParser.fromRoot(indexDefinition).build()) {
@@ -1175,5 +1221,43 @@ public class AicCreateSearchIndexesCommandTest {
         ManageSearchIndexCommandDefinitionBuilder.createIndexes()
             .addIndex(index)
             .buildSearchIndexCommand();
+  }
+
+  private static List<IndexEntry> entriesOf(List<? extends IndexDefinition> definitions) {
+    return definitions.stream()
+        .map(
+            definition ->
+                new IndexEntry(
+                    new AuthoritativeIndexKey(COLLECTION_UUID, definition.getName()),
+                    definition.getIndexId(),
+                    1,
+                    definition.toBson(),
+                    Optional.empty()))
+        .toList();
+  }
+
+  private static IndexEntry entryWithUnreadableDefinition(ObjectId indexId) {
+    return new IndexEntry(
+        new AuthoritativeIndexKey(COLLECTION_UUID, INDEX_NAME),
+        indexId,
+        1,
+        new BsonDocument("fieldFromTheFuture", new BsonInt32(1)),
+        Optional.empty());
+  }
+
+  private static AicCreateSearchIndexesCommand createDynamicIndex(
+      AuthoritativeIndexCatalog mockAic) {
+    return new AicCreateSearchIndexesCommand(
+        mockAic,
+        mock(CatalogAccessGuard.class),
+        DATABASE_NAME,
+        COLLECTION_UUID,
+        COLLECTION_NAME,
+        Optional.empty(),
+        (CreateSearchIndexesCommandDefinition)
+            ManageSearchIndexCommandDefinitionBuilder.createIndexes()
+                .withDynamicIndex()
+                .buildSearchIndexCommand(),
+        IndexDefinitionConfig.getDefault());
   }
 }

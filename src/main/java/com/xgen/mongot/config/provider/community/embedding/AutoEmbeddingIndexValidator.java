@@ -208,7 +208,17 @@ public class AutoEmbeddingIndexValidator {
   public static void validateNoAutoEmbeddingTypeConversion(
       VectorIndexDefinition oldIndex, VectorIndexDefinition newIndex)
       throws InvalidIndexDefinitionException {
-    if (oldIndex.isAutoEmbeddingIndex() && !newIndex.isAutoEmbeddingIndex()) {
+    validateNoAutoEmbeddingTypeConversion(oldIndex.isAutoEmbeddingIndex(), newIndex);
+  }
+
+  /**
+   * Same as {@link #validateNoAutoEmbeddingTypeConversion(VectorIndexDefinition,
+   * VectorIndexDefinition)}, for an old index known only by whether it is auto-embedding.
+   */
+  public static void validateNoAutoEmbeddingTypeConversion(
+      boolean oldIsAutoEmbeddingIndex, VectorIndexDefinition newIndex)
+      throws InvalidIndexDefinitionException {
+    if (oldIsAutoEmbeddingIndex && !newIndex.isAutoEmbeddingIndex()) {
       throw new InvalidIndexDefinitionException(
           "For a vector search index definition, you cannot convert a "
               + "type:autoEmbed to a type:vector");
