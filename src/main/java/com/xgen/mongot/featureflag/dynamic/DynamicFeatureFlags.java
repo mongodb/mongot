@@ -44,9 +44,11 @@ public enum DynamicFeatureFlags {
   /**
    * Gates embeddedDocument-scoped facets (CLOUDP-413034): a facet carrying an inline {@code
    * embeddedDocument: {path, operator}} block counts only the matching children of that operator,
-   * deduplicated to the root document (each root at most once per bucket).
+   * deduplicated to the root document (each root at most once per bucket). Fallback {@code true} so
+   * the feature is on by default; the flag is still evaluated per group, so a rollout can disable
+   * it.
    */
-  ENABLE_EMBEDDED_SCOPED_FACET("mongot.featureFlag.enableEmbeddedScopedFacet", false),
+  ENABLE_EMBEDDED_SCOPED_FACET("mongot.featureFlag.enableEmbeddedScopedFacet", true),
   /**
    * Gates embeddedDocument-scoped sort (CLOUDP-413034): a sort key carrying an inline {@code
    * embeddedDocument: {path, operator}} block orders each root by a value reduced (MIN ascending /
