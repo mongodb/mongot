@@ -114,6 +114,9 @@ maven.install(
         "com.google.code.gson:gson:2.13.2",
         # Force plexus-utils version to 4.0.3 to address CVE-2025-67030
         "org.codehaus.plexus:plexus-utils:4.0.3",
+        # Force json-smart to 2.6.1 to address CVE-2026-113602 (strict-mode trailing-data
+        # check bypass via 0x1A). Pulled transitively via azure-identity's nimbus SDKs.
+        "net.minidev:json-smart:2.6.1",
         # Force httpcore5 / httpcore5-h2 to 5.4.3 to address CVE-2026-54428 (unbounded
         # HPackDecoder header allocation). Pulled transitively via docker-java's
         # httpclient5; keep both core5 artifacts aligned.
