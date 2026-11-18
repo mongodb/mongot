@@ -1,7 +1,10 @@
 package com.xgen.mongot.config.manager;
 
 import com.google.common.collect.ImmutableList;
+import com.google.common.collect.ImmutableSet;
 import java.util.List;
+import java.util.stream.Stream;
+import org.bson.types.ObjectId;
 
 /**
  * A snapshot of the indexes whose config journal entry could not be parsed, kept split by the
@@ -21,5 +24,12 @@ public record QuarantinedIndexInfos(
 
   public boolean isEmpty() {
     return this.liveIndexes.isEmpty() && this.stagedIndexes.isEmpty();
+  }
+
+  /** The ids of every quarantined index, live and staged alike, deduplicated. */
+  public ImmutableSet<ObjectId> indexIds() {
+    return Stream.concat(this.liveIndexes.stream(), this.stagedIndexes.stream())
+        .map(QuarantinedIndex::indexId)
+        .collect(ImmutableSet.toImmutableSet());
   }
 }

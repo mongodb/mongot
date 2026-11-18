@@ -886,7 +886,8 @@ public class SearchCommandTest {
             DATABASE_NAME,
             COLLECTION_UUID,
             indexName,
-            new Generation(new UserIndexVersion(1), IndexFormatVersion.CURRENT)),
+            new Generation(new UserIndexVersion(1), IndexFormatVersion.CURRENT),
+            Optional.empty()),
         IndexDefinitionGeneration.Type.SEARCH,
         parseError,
         new BsonDocument("fieldFromTheFuture", new BsonBoolean(true)));

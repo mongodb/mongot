@@ -5,6 +5,7 @@ import com.xgen.mongot.config.backup.JournalEntryIdentity;
 import com.xgen.mongot.index.definition.IndexDefinitionGeneration;
 import com.xgen.mongot.index.version.Generation;
 import com.xgen.mongot.index.version.GenerationId;
+import java.util.Optional;
 import java.util.UUID;
 import org.bson.BsonDocument;
 import org.bson.types.ObjectId;
@@ -54,6 +55,11 @@ public record QuarantinedIndex(
 
   public GenerationId generationId() {
     return this.identity.generationId();
+  }
+
+  /** The definition's version, or empty if it is absent or unparseable. */
+  public Optional<Long> definitionVersion() {
+    return this.identity.definitionVersion();
   }
 
   /**

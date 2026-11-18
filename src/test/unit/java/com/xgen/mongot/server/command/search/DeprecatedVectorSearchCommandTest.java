@@ -996,7 +996,8 @@ public class DeprecatedVectorSearchCommandTest {
                 DATABASE_NAME,
                 COLLECTION_UUID,
                 INDEX_NAME,
-                new Generation(new UserIndexVersion(1), IndexFormatVersion.CURRENT)),
+                new Generation(new UserIndexVersion(1), IndexFormatVersion.CURRENT),
+                Optional.empty()),
             IndexDefinitionGeneration.Type.VECTOR,
             "unsupported field 'fieldFromTheFuture'",
             new BsonDocument("fieldFromTheFuture", new BsonBoolean(true))));

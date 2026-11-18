@@ -23,6 +23,8 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import org.bson.BsonBoolean;
+import org.bson.BsonDocument;
 import org.bson.BsonTimestamp;
 import org.bson.types.ObjectId;
 import org.junit.Test;
@@ -374,5 +376,40 @@ public class IndexStatsEntryMapperTest {
     assertEquals(IndexDefinition.Type.SEARCH, result.type());
     assertFalse(result.mainIndex().isPresent());
     assertFalse(result.stagedIndex().isPresent());
+  }
+
+  @Test
+  public void quarantined_marksFailedAndPreservesDefinitionDroppingSynonymStatus() {
+    var searchDef =
+        SearchIndexDefinitionBuilder.builder()
+            .indexId(INDEX_ID)
+            .name("searchIndex")
+            .database("testDb")
+            .lastObservedCollectionName("testColl")
+            .collectionUuid(COLLECTION_UUID)
+            .mappings(DocumentFieldDefinitionBuilder.builder().dynamic(true).build())
+            .build();
+    var userDefinition =
+        new BsonDocument("mappings", new BsonDocument("dynamic", new BsonBoolean(true)));
+    var existing =
+        new IndexStatsEntry.DetailedIndexStats(
+            new IndexStatusP(
+                IndexStatusP.StatusCode.STEADY,
+                Optional.empty(),
+                Optional.empty(),
+                Optional.empty()),
+            searchDef.toBson(),
+            Optional.of(userDefinition),
+            Optional.of(
+                Map.of(
+                    "synonym1", new SynonymDetailedStatus(SynonymStatus.READY, Optional.empty()))));
+
+    var result = IndexStatsEntryMapper.quarantined(existing, "INIT_PARSE_FAILURE: boom");
+
+    assertEquals(IndexStatusP.StatusCode.FAILED, result.status().statusCode());
+    assertEquals(Optional.of("INIT_PARSE_FAILURE: boom"), result.status().message());
+    assertEquals(existing.definition(), result.definition());
+    assertEquals(existing.userDefinition(), result.userDefinition());
+    assertFalse(result.synonymDetailedStatusMap().isPresent());
   }
 }

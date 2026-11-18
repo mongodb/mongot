@@ -396,7 +396,8 @@ public class IncompatibleIndexesTest {
             DATABASE,
             COLLECTION_UUID,
             name,
-            new Generation(new UserIndexVersion(userIndexVersion), IndexFormatVersion.CURRENT));
+            new Generation(new UserIndexVersion(userIndexVersion), IndexFormatVersion.CURRENT),
+            Optional.empty());
 
     return new QuarantinedIndex(
         identity,

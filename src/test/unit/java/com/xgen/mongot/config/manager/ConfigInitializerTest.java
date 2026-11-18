@@ -670,7 +670,8 @@ public class ConfigInitializerTest {
             "db",
             UUID.fromString("00000000-1111-2222-3333-444444444444"),
             name,
-            new Generation(new UserIndexVersion(1), IndexFormatVersion.CURRENT));
+            new Generation(new UserIndexVersion(1), IndexFormatVersion.CURRENT),
+            Optional.empty());
 
     return new JournalEntry.Quarantined<>(
         new BsonDocument("fieldFromTheFuture", new BsonBoolean(true)),

@@ -986,7 +986,8 @@ public class DefaultConfigManagerTest {
             "db",
             UUID.randomUUID(),
             name,
-            new Generation(new UserIndexVersion(1), IndexFormatVersion.CURRENT)),
+            new Generation(new UserIndexVersion(1), IndexFormatVersion.CURRENT),
+            Optional.empty()),
         IndexDefinitionGeneration.Type.SEARCH,
         "missing field 'fieldFromTheFuture'",
         new BsonDocument("fieldFromTheFuture", new BsonBoolean(true)));

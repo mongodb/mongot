@@ -53,6 +53,7 @@ import com.xgen.testing.mongot.mock.index.VectorIndex;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.bson.BsonBoolean;
@@ -1455,7 +1456,8 @@ public class DesiredConfigStateUpdaterTest {
             "db",
             UUID.fromString("00000000-1111-2222-3333-444444444444"),
             name,
-            new Generation(new UserIndexVersion(userIndexVersion), IndexFormatVersion.CURRENT));
+            new Generation(new UserIndexVersion(userIndexVersion), IndexFormatVersion.CURRENT),
+            Optional.empty());
 
     return new QuarantinedIndex(
         identity,

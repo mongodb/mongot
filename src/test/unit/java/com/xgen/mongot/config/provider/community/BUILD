@@ -51,6 +51,7 @@ java_test_suite(
     deps = [
         "//src/main/java/com/xgen/mongot/catalogservice",
         "//src/main/java/com/xgen/mongot/catalogservice/schema",
+        "//src/main/java/com/xgen/mongot/config/backup",
         "//src/main/java/com/xgen/mongot/config/manager",
         "//src/main/java/com/xgen/mongot/config/provider",
         "//src/main/java/com/xgen/mongot/config/provider/cli",

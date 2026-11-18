@@ -11,6 +11,7 @@ import com.xgen.testing.mongot.mock.index.VectorIndex;
 import org.bson.BsonBoolean;
 import org.bson.BsonDocument;
 import org.bson.BsonInt32;
+import org.bson.BsonInt64;
 import org.bson.BsonString;
 import org.junit.Test;
 
@@ -117,6 +118,37 @@ public class JournalEntryIdentityTest {
 
     assertThat(identity.generationId())
         .isEqualTo(generation.generationId(SearchIndex.MOCK_INDEX_ID));
+  }
+
+  @Test
+  public void thinParseSearchEntry_readsDefinitionVersion() throws Exception {
+    BsonDocument entry = SearchIndex.MOCK_INDEX_DEFINITION_GENERATION.toBson();
+    entry.getDocument("index").append("definitionVersion", new BsonInt64(7L));
+
+    assertThat(thinParseSearch(entry).definitionVersion()).hasValue(7L);
+  }
+
+  @Test
+  public void thinParseVectorEntry_readsDefinitionVersion() throws Exception {
+    BsonDocument entry = VectorIndex.MOCK_INDEX_DEFINITION_GENERATION.toBson();
+    entry.append("definitionVersion", new BsonInt64(9L));
+
+    assertThat(
+            JournalEntryIdentity.thinParseVectorEntry(BsonParseContext.root(), entry)
+                .definitionVersion())
+        .hasValue(9L);
+  }
+
+  @Test
+  public void thinParseSearchEntry_unreadableDefinitionVersion_isEmptyAndIdentityStillParses()
+      throws Exception {
+    BsonDocument entry = SearchIndex.MOCK_INDEX_DEFINITION_GENERATION.toBson();
+    entry.getDocument("index").append("definitionVersion", new BsonString("not a number"));
+
+    JournalEntryIdentity identity = thinParseSearch(entry);
+
+    assertThat(identity.indexId()).isEqualTo(SearchIndex.MOCK_INDEX_ID);
+    assertThat(identity.definitionVersion()).isEmpty();
   }
 
   private static JournalEntryIdentity thinParseSearch(BsonDocument entry)

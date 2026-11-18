@@ -9,6 +9,7 @@ import com.xgen.mongot.util.bson.parser.BsonParseContext;
 import com.xgen.mongot.util.bson.parser.BsonParseException;
 import com.xgen.mongot.util.bson.parser.DocumentParser;
 import com.xgen.mongot.util.bson.parser.Field;
+import java.util.Optional;
 import java.util.UUID;
 import org.bson.BsonDocument;
 import org.bson.types.ObjectId;
@@ -21,9 +22,16 @@ import org.bson.types.ObjectId;
  * writes them at the top level. Both carry {@code generation} at the top level. Which shape to
  * expect comes from the array the entry was found in - the entry's own {@code type} field is
  * deliberately not read, since the array is the sole authority on search versus vector.
+ *
+ * <p>{@code definitionVersion} is empty when absent or unreadable; never fatal.
  */
 public record JournalEntryIdentity(
-    ObjectId indexId, String database, UUID collectionUuid, String name, Generation generation)
+    ObjectId indexId,
+    String database,
+    UUID collectionUuid,
+    String name,
+    Generation generation,
+    Optional<Long> definitionVersion)
     implements IndexIdentity {
 
   private static class Fields {
@@ -76,7 +84,9 @@ public record JournalEntryIdentity(
           parser.getField(IndexDefinition.Fields.DATABASE).unwrap(),
           parser.getField(IndexDefinition.Fields.COLLECTION_UUID).unwrap(),
           parser.getField(IndexDefinition.Fields.NAME).unwrap(),
-          generation);
+          generation,
+          // Read separately so an unreadable version cannot sink the identity.
+          IndexDefinition.getDefinitionVersionFromBson(definition));
     }
   }
 
@@ -88,6 +98,7 @@ public record JournalEntryIdentity(
         definition.getDatabase(),
         definition.getCollectionUuid(),
         definition.getName(),
-        definitionGeneration.generation());
+        definitionGeneration.generation(),
+        definition.getDefinitionVersion());
   }
 }
