@@ -1439,4 +1439,130 @@ public class StreamingMessageHandlerTest {
       boundedExecutorManager.commandExecutor.close();
     }
   }
+
+  @Test
+  public void onNext_loadShedding_flagEnabled_noMaxAttemptHeader_returnsBsonError()
+      throws InterruptedException {
+    SimpleMeterRegistry boundedMeterRegistry = new SimpleMeterRegistry();
+    CommandRegistry boundedCommandRegistry = CommandRegistry.create(boundedMeterRegistry);
+    RegularBlockingRequestSettings settings =
+        RegularBlockingRequestSettings.create(
+            Optional.of(0.001), Optional.of(0.001), Optional.of(false));
+    ExecutorManager boundedExecutorManager =
+        new ExecutorManager(
+            boundedMeterRegistry,
+            settings,
+            FeatureFlags.getDefault(),
+            DynamicFeatureFlagRegistry.empty(),
+            Optional.empty(),
+            true);
+    StreamObserver<MessageMessage> boundedResponseObserver =
+        mock(MessageMessageStreamObserver.class);
+
+    WireMessageCallHandler boundedHandler =
+        new WireMessageCallHandler(
+            boundedCommandRegistry,
+            boundedExecutorManager.commandExecutor,
+            this.cursorManager,
+            SearchEnvoyMetadata.getDefaultInstance(),
+            /* envoyAttemptCount */ 1,
+            /* envoyMaxAttemptCount */ 1,
+            /* isShadow */ false,
+            /* envoyInRequestPath */ false,
+            /* routerMaterialized */ false,
+            boundedResponseObserver);
+
+    CountDownLatch blockingLatch = new CountDownLatch(1);
+    CountDownLatch taskStartedLatch = new CountDownLatch(1);
+    boundedCommandRegistry.registerCommand(
+        "blockingCommand",
+        (CommandFactory)
+            ignored ->
+                new Command() {
+                  @Override
+                  public String name() {
+                    return "blockingCommand";
+                  }
+
+                  @Override
+                  public BsonDocument run() {
+                    taskStartedLatch.countDown();
+                    try {
+                      blockingLatch.await(30, TimeUnit.SECONDS);
+                    } catch (InterruptedException e) {
+                      Thread.currentThread().interrupt();
+                    }
+                    return new BsonDocument();
+                  }
+
+                  @Override
+                  public ExecutionPolicy getExecutionPolicy() {
+                    return ExecutionPolicy.ASYNC;
+                  }
+                },
+        true);
+    boundedCommandRegistry.registerCommand(
+        IdentityCommand.Name,
+        (CommandFactory) args -> new IdentityCommand(args, Command.ExecutionPolicy.ASYNC),
+        true);
+
+    try {
+      boundedHandler.onNext(
+          createOpMsgFromBsonDocument(
+              new BsonDocument().append("blockingCommand", BsonBoolean.TRUE)));
+      taskStartedLatch.await(5, TimeUnit.SECONDS);
+      boundedHandler.onNext(
+          createOpMsgFromBsonDocument(
+              new BsonDocument().append(IdentityCommand.Name, BsonBoolean.TRUE)));
+      Thread.sleep(50);
+      boundedHandler.onNext(
+          createOpMsgFromBsonDocument(
+              new BsonDocument().append(IdentityCommand.Name, new BsonString("rejected"))));
+
+      // Should get BSON error via onNext, not gRPC error via onError
+      ArgumentCaptor<MessageMessage> captor = ArgumentCaptor.forClass(MessageMessage.class);
+      verify(boundedResponseObserver, timeout(5000).atLeast(1)).onNext(captor.capture());
+      verify(boundedResponseObserver, after(1000).never()).onError(any());
+
+      boolean foundBsonError =
+          captor.getAllValues().stream()
+              .anyMatch(
+                  msg -> {
+                    BsonDocument doc = ((MessageSectionBody) msg.sections().get(0)).body;
+                    return doc.containsKey("code")
+                        && doc.getInt32("code").getValue()
+                            == Errors.SEARCH_REQUEST_REJECTED_DUE_TO_OVERLOAD.code;
+                  });
+      Assert.assertTrue(
+          "Expected BSON error with code "
+              + Errors.SEARCH_REQUEST_REJECTED_DUE_TO_OVERLOAD.code
+              + " when no max-attempt header is present (default budget = 1)",
+          foundBsonError);
+
+      Assert.assertTrue(
+          "expected envoyRetry exhausted total > 0",
+          envoyRetryTotal(boundedMeterRegistry, LoadSheddingMeterData.ENVOY_RETRY_EXHAUSTED)
+              >= 1.0);
+      Assert.assertEquals(
+          "expected no envoyRetry rejected total when budget is 1",
+          0.0,
+          envoyRetryTotal(boundedMeterRegistry, LoadSheddingMeterData.ENVOY_RETRY_REJECTED),
+          0.0);
+      Assert.assertTrue(
+          "expected totalRequests >= 1",
+          counterTotal(boundedMeterRegistry, LoadSheddingMeterData.TOTAL_REQUESTS) >= 1.0);
+      Assert.assertTrue(
+          "expected first-attempt totalRequests (retry=false)",
+          totalRequests(boundedMeterRegistry, LoadSheddingMeterData.TOTAL_REQUESTS_RETRY_FALSE)
+              >= 1.0);
+      Assert.assertEquals(
+          "expected no retry-labeled totalRequests on attempt 1",
+          0.0,
+          totalRequests(boundedMeterRegistry, LoadSheddingMeterData.TOTAL_REQUESTS_RETRY_TRUE),
+          0.0);
+    } finally {
+      blockingLatch.countDown();
+      boundedExecutorManager.commandExecutor.close();
+    }
+  }
 }

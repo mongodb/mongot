@@ -157,6 +157,14 @@ public class SearchEnvoyMetadataInterceptorTest {
   }
 
   @Test
+  public void testMaxAttemptCount_defaultIsOneNoRetryWhenEnvoyAbsent() {
+    assertEquals(
+        "Default max attempt count must be 1 so missing-header requests are not retried",
+        1,
+        SearchEnvoyMetadataInterceptor.DEFAULT_MAX_ATTEMPT_COUNT);
+  }
+
+  @Test
   public void testEnvoyInRequestPath_trueWhenAttemptCountHeaderPresent() {
     Metadata metadata = new Metadata();
     metadata.put(GrpcMetadata.ENVOY_ATTEMPT_COUNT_KEY, "1");

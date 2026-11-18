@@ -13,11 +13,10 @@ import java.util.Optional;
 public class SearchEnvoyMetadataInterceptor implements ServerInterceptor {
 
   /**
-   * Attempt budget assumed when search envoy does not advertise one, either because the request did
-   * not come through search envoy or because it came from a version of mms that predates the {@code
-   * x-envoy-max-attempt-count} header. Matches the budget mms configures by default.
+   * Attempt budget assumed when search envoy does not advertise one. The request did not come
+   * through the search envoy (Single Replica Set)
    */
-  static final int DEFAULT_MAX_ATTEMPT_COUNT = 3;
+  static final int DEFAULT_MAX_ATTEMPT_COUNT = 1;
 
   @Override
   public <ReqT, RespT> ServerCall.Listener<ReqT> interceptCall(
