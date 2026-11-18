@@ -3,8 +3,9 @@ package com.xgen.mongot.replication.mongodb.common;
 import static com.google.common.truth.Truth.assertThat;
 import static org.junit.Assert.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.anyLong;
+import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.Mockito.atLeastOnce;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.mock;
@@ -23,20 +24,19 @@ import com.mongodb.ReadConcern;
 import com.mongodb.ReadPreference;
 import com.mongodb.ServerAddress;
 import com.mongodb.client.ClientSession;
-import com.mongodb.client.ListCollectionsIterable;
 import com.mongodb.client.MongoDatabase;
 import com.mongodb.internal.operation.BatchCursor;
 import com.xgen.mongot.replication.mongodb.common.MongoDocumentLookupClient.LookupResult;
 import com.xgen.mongot.util.mongodb.BatchMongoClient;
-import com.xgen.mongot.util.mongodb.CollectionInfo;
 import com.xgen.mongot.util.mongodb.CollectionUuidAggregateOperation;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
-import java.util.concurrent.TimeUnit;
 import java.util.stream.IntStream;
 import org.bson.BsonArray;
+import org.bson.BsonBinary;
 import org.bson.BsonDocument;
 import org.bson.BsonInt32;
 import org.bson.BsonInt64;
@@ -56,15 +56,23 @@ public class MongoDocumentLookupClientTest {
   private static final BsonTimestamp CLUSTER_TIME = new BsonTimestamp(10, 2);
   private static final List<BsonValue> IDS = List.of(new BsonInt32(7));
   private static final ReadPreference READ_PREFERENCE = ReadPreference.secondaryPreferred();
+  private static final List<BsonDocument> CATALOG_PIPELINE =
+      List.of(
+          new BsonDocument("$listCatalog", new BsonDocument()),
+          new BsonDocument(
+              "$match",
+              new BsonDocument("db", new BsonString(DATABASE))
+                  .append("md.options.uuid", new BsonBinary(COLLECTION_UUID))),
+          new BsonDocument("$project", new BsonDocument("name", new BsonInt32(1))));
 
   private final ClientSession session = mock(ClientSession.class);
   private final MongoDatabase database = mock(MongoDatabase.class);
+  private final MongoDatabase adminDatabase = mock(MongoDatabase.class);
   private final BatchMongoClient batchClient = batchClient(ReadConcern.MAJORITY);
   private final BatchCursor<RawBsonDocument> cursor = cursor();
 
   @SuppressWarnings("unchecked")
-  private final ListCollectionsIterable<BsonDocument> collections =
-      mock(ListCollectionsIterable.class);
+  private final BatchCursor<BsonDocument> catalog = mock(BatchCursor.class);
 
   private final MongoDocumentLookupClient lookupClient =
       new MongoDocumentLookupClient(this.batchClient);
@@ -72,15 +80,18 @@ public class MongoDocumentLookupClientTest {
   @Before
   public void setUp() {
     when(this.batchClient.getDatabase(DATABASE)).thenReturn(this.database);
+    when(this.batchClient.getDatabase("admin")).thenReturn(this.adminDatabase);
     when(this.batchClient.openSession(any(ClientSessionOptions.class))).thenReturn(this.session);
     when(this.database.getName()).thenReturn(DATABASE);
     when(this.database.getCodecRegistry())
         .thenReturn(MongoClientSettings.getDefaultCodecRegistry());
-    when(this.database.listCollections(any(ClientSession.class), eq(BsonDocument.class)))
-        .thenReturn(this.collections);
-    when(this.collections.filter(any())).thenReturn(this.collections);
-    when(this.collections.first()).thenReturn(collection("renamed"));
-    when(this.batchClient.<RawBsonDocument>openCursor(any(), eq(this.session)))
+    when(this.adminDatabase.getCodecRegistry())
+        .thenReturn(MongoClientSettings.getDefaultCodecRegistry());
+    when(this.batchClient.<BsonDocument>openCursor(catalogQuery(), eq(this.session)))
+        .thenReturn(this.catalog);
+    when(this.catalog.hasNext()).thenReturn(true);
+    when(this.catalog.next()).thenReturn(List.of(collection("renamed")));
+    when(this.batchClient.<RawBsonDocument>openCursor(documentQuery(), eq(this.session)))
         .thenReturn(this.cursor);
   }
 
@@ -105,7 +116,8 @@ public class MongoDocumentLookupClientTest {
 
     assertThat(result).isEmpty();
     assertThrows(UnsupportedOperationException.class, () -> result.add(absent()));
-    verifyNoInteractions(this.database, this.collections, this.session, this.cursor);
+    verifyNoInteractions(
+        this.database, this.adminDatabase, this.catalog, this.session, this.cursor);
     verify(this.batchClient, never()).getDatabase(any());
     verify(this.batchClient, never()).openSession(any(ClientSessionOptions.class));
   }
@@ -124,11 +136,14 @@ public class MongoDocumentLookupClientTest {
   }
 
   @Test
-  public void lookup_subsequentLookup_doesNotChangeEarlierResults() throws Exception {
+  public void lookup_subsequentLookup_resolvesNameAgainWithoutChangingEarlierResults()
+      throws Exception {
     BsonDocument document = new BsonDocument("_id", new BsonInt32(7));
     var secondCursor = cursor();
+    when(this.catalog.next())
+        .thenReturn(List.of(collection("beforeRename")), List.of(collection("afterRename")));
     when(this.cursor.next()).thenReturn(List.of(raw(document)));
-    when(this.batchClient.<RawBsonDocument>openCursor(any(), eq(this.session)))
+    when(this.batchClient.<RawBsonDocument>openCursor(documentQuery(), eq(this.session)))
         .thenReturn(this.cursor, secondCursor);
 
     var firstResult = this.lookupClient.lookup(DATABASE, COLLECTION_UUID, IDS, CLUSTER_TIME);
@@ -136,6 +151,13 @@ public class MongoDocumentLookupClientTest {
 
     assertThat(firstResult).containsExactly(found(document));
     assertThat(secondResult).containsExactly(absent());
+    var operations = operations(2);
+    assertThat(operations.getFirst().getNamespace())
+        .isEqualTo(new MongoNamespace(DATABASE, "beforeRename"));
+    assertThat(operations.getLast().getNamespace())
+        .isEqualTo(new MongoNamespace(DATABASE, "afterRename"));
+    verify(this.catalog, times(2)).next();
+    verify(this.batchClient, times(2)).openSession(any(ClientSessionOptions.class));
   }
 
   @Test
@@ -147,29 +169,37 @@ public class MongoDocumentLookupClientTest {
 
     assertThat(result).containsExactly(found(document));
     verify(this.batchClient).getDatabase(DATABASE);
-    verify(this.collections).filter(CollectionInfo.uuidFilter(COLLECTION_UUID));
-    verify(this.collections, never()).maxTime(anyLong(), any(TimeUnit.class));
+    verify(this.batchClient).getDatabase("admin");
+    var catalogOperation = catalogOperation();
+    assertThat(catalogOperation.getNamespace()).isEqualTo(new MongoNamespace("admin", "_ignored"));
+    assertThat(catalogOperation.getPipeline())
+        .containsExactlyElementsIn(CATALOG_PIPELINE)
+        .inOrder();
+    assertThat(catalogOperation.getCollectionUuid()).isEmpty();
+    assertThat(catalogOperation.getAfterClusterTime()).isEqualTo(CLUSTER_TIME);
     ArgumentCaptor<ClientSessionOptions> sessionOptions = ArgumentCaptor.captor();
     verify(this.batchClient).openSession(sessionOptions.capture());
-    assertThat(sessionOptions.getValue().isCausallyConsistent()).isTrue();
+    assertThat(sessionOptions.getValue().isCausallyConsistent()).isFalse();
     ArgumentCaptor<CollectionUuidAggregateOperation<RawBsonDocument>> operation =
         ArgumentCaptor.captor();
     var order =
-        inOrder(this.session, this.database, this.collections, this.batchClient, this.cursor);
-    order.verify(this.session).advanceOperationTime(CLUSTER_TIME);
-    order.verify(this.database).listCollections(this.session, BsonDocument.class);
-    order.verify(this.collections).first();
+        inOrder(this.session, this.adminDatabase, this.catalog, this.batchClient, this.cursor);
+    order.verify(this.batchClient).openCursor(catalogQuery(), eq(this.session));
+    order.verify(this.catalog).next();
+    order.verify(this.catalog).close();
     order.verify(this.batchClient).openCursor(operation.capture(), eq(this.session));
     order.verify(this.cursor).close();
     order.verify(this.session).close();
     assertThat(operation.getValue().getNamespace())
         .isEqualTo(new MongoNamespace(DATABASE, "renamed"));
-    assertThat(operation.getValue().getCollectionUuid()).isEqualTo(COLLECTION_UUID);
+    assertThat(operation.getValue().getCollectionUuid()).isEqualTo(Optional.of(COLLECTION_UUID));
+    assertThat(operation.getValue().getAfterClusterTime()).isEqualTo(CLUSTER_TIME);
     assertThat(operation.getValue().getPipeline())
         .containsExactly(
             new BsonDocument(
                 "$match", new BsonDocument("_id", new BsonDocument("$in", new BsonArray(IDS)))));
     assertThat(operation.getValue().getBatchSize()).isEqualTo(1);
+    verify(this.session, never()).advanceOperationTime(any());
     verify(this.batchClient, never()).close();
   }
 
@@ -213,8 +243,9 @@ public class MongoDocumentLookupClientTest {
   public void lookup_uuidMismatch_propagatesWithoutResolvingNameAgain() {
     // The name changed between resolution and aggregate. The caller owns retrying the batch.
     MongoCommandException failure = commandFailure(361);
-    when(this.collections.first()).thenReturn(collection("old"));
-    when(this.batchClient.<RawBsonDocument>openCursor(any(), eq(this.session))).thenThrow(failure);
+    when(this.catalog.next()).thenReturn(List.of(collection("old")));
+    when(this.batchClient.<RawBsonDocument>openCursor(documentQuery(), eq(this.session)))
+        .thenThrow(failure);
 
     var result =
         assertThrows(
@@ -224,9 +255,9 @@ public class MongoDocumentLookupClientTest {
     assertThat(result).isSameInstanceAs(failure);
     var operation = operations(1).getFirst();
     assertThat(operation.getNamespace()).isEqualTo(new MongoNamespace(DATABASE, "old"));
-    assertThat(operation.getCollectionUuid()).isEqualTo(COLLECTION_UUID);
-    verify(this.database).listCollections(this.session, BsonDocument.class);
-    verify(this.collections).first();
+    assertThat(operation.getCollectionUuid()).isEqualTo(Optional.of(COLLECTION_UUID));
+    verify(this.batchClient).openCursor(catalogQuery(), eq(this.session));
+    verify(this.catalog).next();
     verify(this.session).close();
     verifyNoInteractions(this.cursor);
   }
@@ -234,7 +265,8 @@ public class MongoDocumentLookupClientTest {
   @Test
   public void lookup_queryTimesOut_propagatesWithoutRetrying() {
     MongoCommandException failure = commandFailure(50);
-    when(this.batchClient.<RawBsonDocument>openCursor(any(), eq(this.session))).thenThrow(failure);
+    when(this.batchClient.<RawBsonDocument>openCursor(documentQuery(), eq(this.session)))
+        .thenThrow(failure);
 
     var result =
         assertThrows(
@@ -243,15 +275,16 @@ public class MongoDocumentLookupClientTest {
 
     assertThat(result).isSameInstanceAs(failure);
     operations(1);
-    verify(this.database).listCollections(this.session, BsonDocument.class);
-    verify(this.collections).first();
+    verify(this.batchClient).openCursor(catalogQuery(), eq(this.session));
+    verify(this.catalog).next();
     verify(this.session).close();
   }
 
   @Test
   public void lookup_namespaceNotFound_propagatesWithoutResolvingNameAgain() {
     MongoCommandException failure = commandFailure(26);
-    when(this.batchClient.<RawBsonDocument>openCursor(any(), eq(this.session))).thenThrow(failure);
+    when(this.batchClient.<RawBsonDocument>openCursor(documentQuery(), eq(this.session)))
+        .thenThrow(failure);
 
     var result =
         assertThrows(
@@ -260,15 +293,15 @@ public class MongoDocumentLookupClientTest {
 
     assertThat(result).isSameInstanceAs(failure);
     operations(1);
-    verify(this.database).listCollections(this.session, BsonDocument.class);
-    verify(this.collections).first();
+    verify(this.batchClient).openCursor(catalogQuery(), eq(this.session));
+    verify(this.catalog).next();
     verify(this.session).close();
   }
 
   @Test
-  public void lookup_listCollectionsFails_propagatesWithoutRetryingOrReadingDocuments() {
+  public void lookup_catalogReadFails_propagatesWithoutRetryingOrReadingDocuments() {
     var failure = new MongoSocketReadException("connection reset", new ServerAddress());
-    when(this.collections.first()).thenThrow(failure);
+    when(this.catalog.next()).thenThrow(failure);
 
     var result =
         assertThrows(
@@ -276,32 +309,69 @@ public class MongoDocumentLookupClientTest {
             () -> this.lookupClient.lookup(DATABASE, COLLECTION_UUID, IDS, CLUSTER_TIME));
 
     assertThat(result).isSameInstanceAs(failure);
-    var order = inOrder(this.batchClient, this.session, this.database, this.collections);
+    var order = inOrder(this.batchClient, this.session, this.adminDatabase, this.catalog);
     order.verify(this.batchClient).openSession(any(ClientSessionOptions.class));
-    order.verify(this.session).advanceOperationTime(CLUSTER_TIME);
-    order.verify(this.database).listCollections(this.session, BsonDocument.class);
-    order.verify(this.collections).first();
+    order.verify(this.batchClient).openCursor(catalogQuery(), eq(this.session));
+    order.verify(this.catalog).next();
+    order.verify(this.catalog).close();
     order.verify(this.session).close();
-    verify(this.batchClient, never()).openCursor(any(), any(ClientSession.class));
+    verify(this.batchClient, never()).openCursor(documentQuery(), any(ClientSession.class));
     verify(this.batchClient, never()).close();
     verifyNoInteractions(this.cursor);
   }
 
   @Test
+  public void lookup_catalogStageUnsupported_propagatesWithoutReadingDocuments() {
+    MongoCommandException failure = commandFailure(40324);
+    when(this.batchClient.<BsonDocument>openCursor(catalogQuery(), eq(this.session)))
+        .thenThrow(failure);
+
+    var result =
+        assertThrows(
+            MongoCommandException.class,
+            () -> this.lookupClient.lookup(DATABASE, COLLECTION_UUID, IDS, CLUSTER_TIME));
+
+    assertThat(result).isSameInstanceAs(failure);
+    verify(this.batchClient).openCursor(catalogQuery(), eq(this.session));
+    verify(this.session).close();
+    verify(this.batchClient, never()).openCursor(documentQuery(), any(ClientSession.class));
+    verify(this.database, never())
+        .listCollections(any(ClientSession.class), eq(BsonDocument.class));
+    verifyNoInteractions(this.catalog, this.cursor);
+  }
+
+  @Test
+  public void lookup_catalogCursorCloseFails_doesNotReadDocuments() {
+    var failure = new MongoSocketReadException("connection reset", new ServerAddress());
+    doThrow(failure).when(this.catalog).close();
+
+    var result =
+        assertThrows(
+            MongoSocketReadException.class,
+            () -> this.lookupClient.lookup(DATABASE, COLLECTION_UUID, IDS, CLUSTER_TIME));
+
+    assertThat(result).isSameInstanceAs(failure);
+    verify(this.catalog).close();
+    verify(this.session).close();
+    verify(this.batchClient, never()).openCursor(documentQuery(), any(ClientSession.class));
+    verifyNoInteractions(this.cursor);
+  }
+
+  @Test
   public void lookup_droppedCollection_throwsWithoutRetrying() {
-    when(this.collections.first()).thenReturn(null);
+    when(this.catalog.hasNext()).thenReturn(false);
 
     assertThrows(
         NamespaceResolutionException.class,
         () -> this.lookupClient.lookup(DATABASE, COLLECTION_UUID, IDS, CLUSTER_TIME));
 
-    var order = inOrder(this.batchClient, this.session, this.database, this.collections);
+    var order = inOrder(this.batchClient, this.session, this.adminDatabase, this.catalog);
     order.verify(this.batchClient).openSession(any(ClientSessionOptions.class));
-    order.verify(this.session).advanceOperationTime(CLUSTER_TIME);
-    order.verify(this.database).listCollections(this.session, BsonDocument.class);
-    order.verify(this.collections).first();
+    order.verify(this.batchClient).openCursor(catalogQuery(), eq(this.session));
+    order.verify(this.catalog).hasNext();
+    order.verify(this.catalog).close();
     order.verify(this.session).close();
-    verify(this.batchClient, never()).openCursor(any(), any(ClientSession.class));
+    verify(this.batchClient, never()).openCursor(documentQuery(), any(ClientSession.class));
     verify(this.batchClient, never()).close();
     verifyNoInteractions(this.cursor);
   }
@@ -309,7 +379,8 @@ public class MongoDocumentLookupClientTest {
   @Test
   public void lookup_permanentReadFailure_doesNotRetry() {
     MongoCommandException failure = commandFailure(13);
-    when(this.batchClient.<RawBsonDocument>openCursor(any(), eq(this.session))).thenThrow(failure);
+    when(this.batchClient.<RawBsonDocument>openCursor(documentQuery(), eq(this.session)))
+        .thenThrow(failure);
 
     var result =
         assertThrows(
@@ -318,14 +389,15 @@ public class MongoDocumentLookupClientTest {
 
     assertThat(result).isSameInstanceAs(failure);
     operations(1);
-    verify(this.collections).first();
+    verify(this.catalog).next();
     verify(this.session).close();
   }
 
   @Test
   public void lookup_transientReadFailure_propagatesWithoutRetrying() {
     var failure = new MongoSocketReadException("connection reset", new ServerAddress());
-    when(this.batchClient.<RawBsonDocument>openCursor(any(), eq(this.session))).thenThrow(failure);
+    when(this.batchClient.<RawBsonDocument>openCursor(documentQuery(), eq(this.session)))
+        .thenThrow(failure);
 
     var result =
         assertThrows(
@@ -334,8 +406,8 @@ public class MongoDocumentLookupClientTest {
 
     assertThat(result).isSameInstanceAs(failure);
     operations(1);
-    verify(this.database).listCollections(this.session, BsonDocument.class);
-    verify(this.collections).first();
+    verify(this.batchClient).openCursor(catalogQuery(), eq(this.session));
+    verify(this.catalog).next();
     verify(this.session).close();
   }
 
@@ -361,7 +433,7 @@ public class MongoDocumentLookupClientTest {
         .containsExactly(cursorCloseFailure, sessionCloseFailure)
         .inOrder();
     operations(1);
-    verify(this.collections).first();
+    verify(this.catalog).next();
     verify(this.batchClient).openSession(any(ClientSessionOptions.class));
     var order = inOrder(this.cursor, this.session);
     order.verify(this.cursor).close();
@@ -384,7 +456,7 @@ public class MongoDocumentLookupClientTest {
     assertThat(result).isSameInstanceAs(failure);
     operations(1);
     verify(this.cursor, times(2)).next();
-    verify(this.collections).first();
+    verify(this.catalog).next();
     verify(this.batchClient).openSession(any(ClientSessionOptions.class));
     var order = inOrder(this.cursor, this.session);
     order.verify(this.cursor).close();
@@ -435,7 +507,7 @@ public class MongoDocumentLookupClientTest {
 
     assertThat(result).containsExactly(absent());
     assertThat(requestedIds(operations(1).getFirst())).containsExactly(new BsonInt32(7));
-    verify(this.collections).first();
+    verify(this.catalog).next();
   }
 
   @Test
@@ -456,7 +528,7 @@ public class MongoDocumentLookupClientTest {
     assertThat(requestedIds(operations(1).getFirst()))
         .containsExactly(new BsonInt32(7), new BsonInt32(8), new BsonInt32(9))
         .inOrder();
-    verify(this.collections).first();
+    verify(this.catalog).next();
   }
 
   @Test
@@ -507,12 +579,11 @@ public class MongoDocumentLookupClientTest {
     BsonDocument lastDocumentInFirstQuery = new BsonDocument("_id", new BsonInt32(999));
     BsonDocument secondQueryDocument = new BsonDocument("_id", new BsonInt32(1_000));
     when(this.cursor.next()).thenReturn(List.of(raw(lastDocumentInFirstQuery), raw(firstDocument)));
-    ClientSession secondSession = mock(ClientSession.class);
     BatchCursor<RawBsonDocument> secondCursor = cursor(secondQueryDocument);
-    when(this.batchClient.openSession(any(ClientSessionOptions.class)))
-        .thenReturn(this.session, secondSession);
-    when(this.batchClient.<RawBsonDocument>openCursor(any(), eq(secondSession)))
-        .thenReturn(secondCursor);
+    when(this.batchClient.<RawBsonDocument>openCursor(documentQuery(), eq(this.session)))
+        .thenReturn(this.cursor, secondCursor);
+    // A response can advance the session time, but every query still uses the event timestamp.
+    when(this.session.getOperationTime()).thenReturn(new BsonTimestamp(20, 3));
 
     var result = this.lookupClient.lookup(DATABASE, COLLECTION_UUID, ids, CLUSTER_TIME);
 
@@ -530,31 +601,31 @@ public class MongoDocumentLookupClientTest {
     assertThat(requestedIds(operations.getLast())).containsExactly(new BsonInt32(1_000));
     assertThat(operations.getFirst().getBatchSize()).isEqualTo(1_000);
     assertThat(operations.getLast().getBatchSize()).isEqualTo(1);
+    assertThat(catalogOperation().getAfterClusterTime()).isEqualTo(CLUSTER_TIME);
+    assertThat(operations.getFirst().getAfterClusterTime()).isEqualTo(CLUSTER_TIME);
+    assertThat(operations.getLast().getAfterClusterTime()).isEqualTo(CLUSTER_TIME);
     ArgumentCaptor<ClientSessionOptions> options = ArgumentCaptor.captor();
-    verify(this.batchClient, times(2)).openSession(options.capture());
-    assertThat(options.getAllValues().getFirst().isCausallyConsistent()).isTrue();
-    assertThat(options.getAllValues().getLast().isCausallyConsistent()).isTrue();
+    verify(this.batchClient).openSession(options.capture());
+    assertThat(options.getValue().isCausallyConsistent()).isFalse();
+    verify(this.catalog).next();
+    verify(this.session, never()).advanceOperationTime(any());
+    verify(this.session).close();
     var order =
         inOrder(
             this.session,
-            secondSession,
-            this.database,
-            this.collections,
+            this.adminDatabase,
+            this.catalog,
             this.batchClient,
             this.cursor,
             secondCursor);
-    order.verify(this.session).advanceOperationTime(CLUSTER_TIME);
-    order.verify(this.database).listCollections(this.session, BsonDocument.class);
-    order.verify(this.collections).first();
+    order.verify(this.batchClient).openCursor(catalogQuery(), eq(this.session));
+    order.verify(this.catalog).next();
+    order.verify(this.catalog).close();
     order.verify(this.batchClient).openCursor(eq(operations.getFirst()), eq(this.session));
     order.verify(this.cursor).close();
-    order.verify(this.session).close();
-    order.verify(secondSession).advanceOperationTime(CLUSTER_TIME);
-    order.verify(this.database).listCollections(secondSession, BsonDocument.class);
-    order.verify(this.collections).first();
-    order.verify(this.batchClient).openCursor(eq(operations.getLast()), eq(secondSession));
+    order.verify(this.batchClient).openCursor(eq(operations.getLast()), eq(this.session));
     order.verify(secondCursor).close();
-    order.verify(secondSession).close();
+    order.verify(this.session).close();
   }
 
   @Test
@@ -564,7 +635,7 @@ public class MongoDocumentLookupClientTest {
     BsonDocument firstDocument = new BsonDocument("_id", new BsonInt32(0));
     var failure = new MongoSocketReadException("connection reset", new ServerAddress());
     when(this.cursor.next()).thenReturn(List.of(raw(firstDocument)));
-    when(this.batchClient.<RawBsonDocument>openCursor(any(), eq(this.session)))
+    when(this.batchClient.<RawBsonDocument>openCursor(documentQuery(), eq(this.session)))
         .thenReturn(this.cursor)
         .thenThrow(failure);
 
@@ -579,12 +650,41 @@ public class MongoDocumentLookupClientTest {
         .containsExactlyElementsIn(ids.subList(0, 1_000))
         .inOrder();
     assertThat(requestedIds(operations.getLast())).containsExactly(new BsonInt32(1_000));
-    verify(this.database, times(2)).listCollections(this.session, BsonDocument.class);
-    verify(this.collections, times(2)).first();
-    verify(this.batchClient, times(2)).openSession(any(ClientSessionOptions.class));
-    verify(this.session, times(2)).advanceOperationTime(CLUSTER_TIME);
-    verify(this.session, times(2)).close();
+    verify(this.batchClient).openCursor(catalogQuery(), eq(this.session));
+    verify(this.catalog).next();
+    verify(this.batchClient).openSession(any(ClientSessionOptions.class));
+    verify(this.session, never()).advanceOperationTime(any());
+    verify(this.session).close();
     verify(this.cursor).close();
+  }
+
+  @Test
+  public void lookup_laterQueryChunkUuidMismatch_discardsEarlierResultsWithoutResolvingNameAgain() {
+    List<BsonValue> ids =
+        IntStream.range(0, 1_001).mapToObj(i -> (BsonValue) new BsonInt32(i)).toList();
+    BsonDocument firstDocument = new BsonDocument("_id", new BsonInt32(0));
+    MongoCommandException failure = commandFailure(361);
+    when(this.cursor.next()).thenReturn(List.of(raw(firstDocument)));
+    when(this.batchClient.<RawBsonDocument>openCursor(documentQuery(), eq(this.session)))
+        .thenReturn(this.cursor)
+        .thenThrow(failure);
+
+    var result =
+        assertThrows(
+            MongoCommandException.class,
+            () -> this.lookupClient.lookup(DATABASE, COLLECTION_UUID, ids, CLUSTER_TIME));
+
+    assertThat(result).isSameInstanceAs(failure);
+    var operations = operations(2);
+    assertThat(operations.getFirst().getNamespace())
+        .isEqualTo(new MongoNamespace(DATABASE, "renamed"));
+    assertThat(operations.getLast().getNamespace()).isEqualTo(operations.getFirst().getNamespace());
+    assertThat(operations.getFirst().getCollectionUuid()).isEqualTo(Optional.of(COLLECTION_UUID));
+    assertThat(operations.getLast().getCollectionUuid()).isEqualTo(Optional.of(COLLECTION_UUID));
+    verify(this.catalog).next();
+    verify(this.batchClient).openSession(any(ClientSessionOptions.class));
+    verify(this.cursor).close();
+    verify(this.session).close();
   }
 
   @Test
@@ -612,7 +712,7 @@ public class MongoDocumentLookupClientTest {
     BsonString firstId = new BsonString("a".repeat(3 * 1024 * 1024));
     BsonString secondId = new BsonString("b".repeat(3 * 1024 * 1024));
     var secondCursor = cursor();
-    when(this.batchClient.<RawBsonDocument>openCursor(any(), eq(this.session)))
+    when(this.batchClient.<RawBsonDocument>openCursor(documentQuery(), eq(this.session)))
         .thenReturn(this.cursor, secondCursor);
 
     var result =
@@ -625,7 +725,10 @@ public class MongoDocumentLookupClientTest {
     assertThat(requestedIds(operations.getLast())).containsExactly(secondId);
     assertThat(operations.getFirst().getBatchSize()).isEqualTo(1);
     assertThat(operations.getLast().getBatchSize()).isEqualTo(1);
-    verify(this.session, times(2)).advanceOperationTime(CLUSTER_TIME);
+    verify(this.catalog).next();
+    verify(this.batchClient).openSession(any(ClientSessionOptions.class));
+    verify(this.session, never()).advanceOperationTime(any());
+    verify(this.session).close();
   }
 
   @Test
@@ -646,7 +749,7 @@ public class MongoDocumentLookupClientTest {
     BsonString firstId = new BsonString("a".repeat(3 * 1024 * 1024 - 15));
     BsonString secondId = new BsonString("b".repeat(2 * 1024 * 1024 - 14));
     var secondCursor = cursor();
-    when(this.batchClient.<RawBsonDocument>openCursor(any(), eq(this.session)))
+    when(this.batchClient.<RawBsonDocument>openCursor(documentQuery(), eq(this.session)))
         .thenReturn(this.cursor, secondCursor);
 
     this.lookupClient.lookup(DATABASE, COLLECTION_UUID, List.of(firstId, secondId), CLUSTER_TIME);
@@ -661,7 +764,7 @@ public class MongoDocumentLookupClientTest {
     BsonString largeId = new BsonString("a".repeat(6 * 1024 * 1024));
     var secondCursor = cursor();
     var thirdCursor = cursor();
-    when(this.batchClient.<RawBsonDocument>openCursor(any(), eq(this.session)))
+    when(this.batchClient.<RawBsonDocument>openCursor(documentQuery(), eq(this.session)))
         .thenReturn(this.cursor, secondCursor, thirdCursor);
 
     this.lookupClient.lookup(
@@ -674,15 +777,42 @@ public class MongoDocumentLookupClientTest {
     assertThat(requestedIds(operations.getFirst())).containsExactly(new BsonInt32(6));
     assertThat(requestedIds(operations.get(1))).containsExactly(largeId);
     assertThat(requestedIds(operations.getLast())).containsExactly(new BsonInt32(7));
-    verify(this.session, times(3)).advanceOperationTime(CLUSTER_TIME);
+    verify(this.catalog).next();
+    verify(this.batchClient).openSession(any(ClientSessionOptions.class));
+    verify(this.session, never()).advanceOperationTime(any());
   }
 
-  private List<CollectionUuidAggregateOperation<RawBsonDocument>> operations(int expectedCount) {
-    ArgumentCaptor<CollectionUuidAggregateOperation<RawBsonDocument>> operations =
-        ArgumentCaptor.captor();
-    verify(this.batchClient, times(expectedCount))
+  private List<CollectionUuidAggregateOperation<?>> operations(int expectedCount) {
+    var documentOperations =
+        allOperations().stream()
+            .filter(operation -> operation.getCollectionUuid().isPresent())
+            .toList();
+    assertThat(documentOperations).hasSize(expectedCount);
+    return documentOperations;
+  }
+
+  private CollectionUuidAggregateOperation<?> catalogOperation() {
+    var catalogOperations =
+        allOperations().stream()
+            .filter(operation -> operation.getCollectionUuid().isEmpty())
+            .toList();
+    assertThat(catalogOperations).hasSize(1);
+    return catalogOperations.getFirst();
+  }
+
+  private List<CollectionUuidAggregateOperation<?>> allOperations() {
+    ArgumentCaptor<CollectionUuidAggregateOperation<?>> operations = ArgumentCaptor.captor();
+    verify(this.batchClient, atLeastOnce())
         .openCursor(operations.capture(), any(ClientSession.class));
     return operations.getAllValues();
+  }
+
+  private static CollectionUuidAggregateOperation<RawBsonDocument> documentQuery() {
+    return argThat(operation -> operation != null && operation.getCollectionUuid().isPresent());
+  }
+
+  private static CollectionUuidAggregateOperation<BsonDocument> catalogQuery() {
+    return argThat(operation -> operation != null && operation.getCollectionUuid().isEmpty());
   }
 
   private static BatchMongoClient batchClient(ReadConcern readConcern) {
@@ -696,8 +826,7 @@ public class MongoDocumentLookupClientTest {
     return client;
   }
 
-  private static BsonArray requestedIds(
-      CollectionUuidAggregateOperation<RawBsonDocument> operation) {
+  private static BsonArray requestedIds(CollectionUuidAggregateOperation<?> operation) {
     return operation
         .getPipeline()
         .getFirst()

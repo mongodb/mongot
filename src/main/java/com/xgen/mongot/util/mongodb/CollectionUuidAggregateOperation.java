@@ -1,6 +1,7 @@
 package com.xgen.mongot.util.mongodb;
 
 import com.mongodb.MongoNamespace;
+import com.mongodb.ReadConcern;
 import com.mongodb.ReadPreference;
 import com.mongodb.connection.ConnectionDescription;
 import com.mongodb.connection.ServerDescription;
@@ -17,15 +18,17 @@ import com.mongodb.internal.operation.BatchCursor;
 import com.mongodb.internal.operation.ReadOperationCursor;
 import com.xgen.mongot.util.Check;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.bson.BsonBinary;
 import org.bson.BsonDocument;
+import org.bson.BsonTimestamp;
 import org.bson.FieldNameValidator;
 import org.bson.codecs.Decoder;
 import org.jetbrains.annotations.Nullable;
 
 /*
- * Runs an aggregation with an expected collection UUID while the driver manages its cursor.
+ * Runs recovery aggregations with a fixed majority read timestamp and an optional collection UUID.
  *
  * For change streams, the UUID check is an option inside the $changeStream stage. The
  * driver accepts this because it passes through the pipeline BSON:
@@ -37,52 +40,55 @@ import org.jetbrains.annotations.Nullable;
  *   }
  * }]
  *
- * Recovery reads documents directly from the collection's current name. It needs an expected
- * UUID beside pipeline, at the top level of the aggregate command. For example, with other
- * command options omitted:
+ * Recovery reads documents directly from the collection's current name. The expected UUID and
+ * read concern belong at the top level of the aggregate command. For example:
  *
  * {
  *   aggregate: "renamedCollection",
  *   collectionUUID: expectedUuid,
+ *   readConcern: {level: "majority", afterClusterTime: batchEventTime},
  *   pipeline: [{ $match: { _id: { $in: ids } } }],
  *   cursor: {}
  * }
  *
- * Driver 5.8 does not expose this top-level option on AggregateOperation. This wrapper
- * adds it before sending the command, so the server checks the name and UUID atomically when
- * opening the cursor. If a rename or name reuse made the resolved name refer to another collection,
- * the lookup fails instead of returning that collection's documents.
+ * Driver 5.11 does not expose collectionUUID or an explicit afterClusterTime on AggregateOperation.
+ * This wrapper adds them before sending the command. Catalog resolution uses the same read concern
+ * without a UUID check. The timestamp stays fixed even if the session observes newer responses.
+ * Document reads check the name and UUID atomically when opening the cursor, so a rename or name
+ * reuse fails the read instead of returning a different collection's documents.
  *
- * This wrapper adds the UUID check; the standard driver cursor handles routing. If the
+ * This wrapper sets the command options; the standard driver cursor handles routing. If the
  * aggregation opens a cursor on server A, the driver sends its getMore and cleanup commands to A,
  * using the same session. For a replica set, it may use another pooled connection to A. Separate
  * runCommand calls could select another server, which would not own that cursor.
  *
  * If A becomes unavailable, the cursor read fails. The recovery caller must discard partial
- * results and retry the whole lookup, opening a new cursor on an available server. Read concern and
- * causal consistency control how recent the returned data must be; they do not keep cursor commands
- * on the same server.
+ * results and retry the whole lookup, opening a new cursor on an available server. Read concern
+ * controls how recent the data must be; it does not keep cursor commands on the same server.
  */
 public final class CollectionUuidAggregateOperation<T> implements ReadOperationCursor<T> {
-  private final UUID collectionUuid;
+  private final Optional<UUID> collectionUuid;
+  private final BsonTimestamp afterClusterTime;
   private final AggregateOperation<T> aggregate;
+  private final int batchSize;
 
   public CollectionUuidAggregateOperation(
-      MongoNamespace namespace,
-      UUID collectionUuid,
-      List<BsonDocument> pipeline,
-      Decoder<T> decoder,
-      int batchSize) {
+      AggregateOperation<T> aggregate,
+      Optional<UUID> collectionUuid,
+      BsonTimestamp afterClusterTime) {
+    this.aggregate = Check.argNotNull(aggregate, "aggregate").retryReads(false);
     this.collectionUuid = Check.argNotNull(collectionUuid, "collectionUuid");
-    Check.argIsPositive(batchSize, "batchSize");
-    this.aggregate =
-        new AggregateOperation<>(namespace, pipeline, decoder)
-            .batchSize(batchSize)
-            .retryReads(false);
+    this.afterClusterTime = Check.argNotNull(afterClusterTime, "afterClusterTime");
+    this.batchSize = Check.argNotNull(aggregate.getBatchSize(), "batchSize");
+    Check.argIsPositive(this.batchSize, "batchSize");
   }
 
-  public UUID getCollectionUuid() {
+  public Optional<UUID> getCollectionUuid() {
     return this.collectionUuid;
+  }
+
+  public BsonTimestamp getAfterClusterTime() {
+    return this.afterClusterTime;
   }
 
   public List<BsonDocument> getPipeline() {
@@ -90,7 +96,7 @@ public final class CollectionUuidAggregateOperation<T> implements ReadOperationC
   }
 
   public int getBatchSize() {
-    return this.aggregate.getBatchSize();
+    return this.batchSize;
   }
 
   @Override
@@ -105,8 +111,12 @@ public final class CollectionUuidAggregateOperation<T> implements ReadOperationC
 
   @Override
   public BatchCursor<T> execute(ReadBinding binding, OperationContext operationContext) {
-    return this.aggregate.execute(
-        new UuidReadBinding(binding, new BsonBinary(this.collectionUuid)), operationContext);
+    BsonDocument options =
+        new BsonDocument(
+            "readConcern",
+            ReadConcern.MAJORITY.asDocument().append("afterClusterTime", this.afterClusterTime));
+    this.collectionUuid.ifPresent(uuid -> options.append("collectionUUID", new BsonBinary(uuid)));
+    return this.aggregate.execute(new UuidReadBinding(binding, options), operationContext);
   }
 
   @Override
@@ -118,7 +128,7 @@ public final class CollectionUuidAggregateOperation<T> implements ReadOperationC
         "collection UUID aggregation requires synchronous execution");
   }
 
-  private record UuidReadBinding(ReadBinding delegate, BsonBinary collectionUuid)
+  private record UuidReadBinding(ReadBinding delegate, BsonDocument aggregateOptions)
       implements ReadBinding {
     @Override
     public ReadPreference getReadPreference() {
@@ -128,7 +138,7 @@ public final class CollectionUuidAggregateOperation<T> implements ReadOperationC
     @Override
     public ConnectionSource getReadConnectionSource(OperationContext operationContext) {
       return new UuidConnectionSource(
-          this.delegate.getReadConnectionSource(operationContext), this.collectionUuid);
+          this.delegate.getReadConnectionSource(operationContext), this.aggregateOptions);
     }
 
     @Override
@@ -139,7 +149,7 @@ public final class CollectionUuidAggregateOperation<T> implements ReadOperationC
       return new UuidConnectionSource(
           this.delegate.getReadConnectionSource(
               minWireVersion, fallbackReadPreference, operationContext),
-          this.collectionUuid);
+          this.aggregateOptions);
     }
 
     @Override
@@ -159,7 +169,7 @@ public final class CollectionUuidAggregateOperation<T> implements ReadOperationC
     }
   }
 
-  private record UuidConnectionSource(ConnectionSource delegate, BsonBinary collectionUuid)
+  private record UuidConnectionSource(ConnectionSource delegate, BsonDocument aggregateOptions)
       implements ConnectionSource {
     @Override
     public ServerDescription getServerDescription() {
@@ -173,7 +183,8 @@ public final class CollectionUuidAggregateOperation<T> implements ReadOperationC
 
     @Override
     public Connection getConnection(OperationContext operationContext) {
-      return new UuidConnection(this.delegate.getConnection(operationContext), this.collectionUuid);
+      return new UuidConnection(
+          this.delegate.getConnection(operationContext), this.aggregateOptions);
     }
 
     @Override
@@ -193,7 +204,7 @@ public final class CollectionUuidAggregateOperation<T> implements ReadOperationC
     }
   }
 
-  private record UuidConnection(Connection delegate, BsonBinary collectionUuid)
+  private record UuidConnection(Connection delegate, BsonDocument aggregateOptions)
       implements Connection {
     @Override
     public ConnectionDescription getDescription() {
@@ -240,7 +251,7 @@ public final class CollectionUuidAggregateOperation<T> implements ReadOperationC
 
     private BsonDocument addCollectionUuidToAggregateCommand(BsonDocument command) {
       if (command.getFirstKey().equals("aggregate")) {
-        command.append("collectionUUID", this.collectionUuid);
+        command.putAll(this.aggregateOptions);
       }
       return command;
     }

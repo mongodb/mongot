@@ -6,11 +6,12 @@ import com.mongodb.MongoNamespace;
 import com.mongodb.ReadConcern;
 import com.mongodb.client.ClientSession;
 import com.mongodb.client.MongoDatabase;
+import com.mongodb.internal.client.model.AggregationLevel;
+import com.mongodb.internal.operation.AggregateOperation;
 import com.mongodb.internal.operation.BatchCursor;
 import com.xgen.mongot.util.BsonUtils;
 import com.xgen.mongot.util.Check;
 import com.xgen.mongot.util.mongodb.BatchMongoClient;
-import com.xgen.mongot.util.mongodb.CollectionInfo;
 import com.xgen.mongot.util.mongodb.CollectionUuidAggregateOperation;
 import java.nio.ByteBuffer;
 import java.util.ArrayList;
@@ -18,10 +19,14 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import org.bson.BsonArray;
+import org.bson.BsonBinary;
 import org.bson.BsonBinaryWriter;
 import org.bson.BsonDocument;
+import org.bson.BsonInt32;
+import org.bson.BsonString;
 import org.bson.BsonTimestamp;
 import org.bson.BsonValue;
 import org.bson.RawBsonDocument;
@@ -50,8 +55,8 @@ public final class MongoDocumentLookupClient {
   private final BatchMongoClient batchMongoClient;
 
   /**
-   * In a discovered replica set, name resolution uses the primary, so the lookup requires an
-   * available primary even when secondaries are readable.
+   * Reuses the supplied client and its read preference. Requires majority read concern and catalog
+   * access, which readAnyDatabase provides. The caller closes the client.
    */
   public MongoDocumentLookupClient(BatchMongoClient batchMongoClient) {
     Check.checkArg(
@@ -85,9 +90,9 @@ public final class MongoDocumentLookupClient {
    * Returns what was found for each requested ID, in request order.
    *
    * Reads use majority read concern at or after the supplied cluster time; pass the maximum
-   * cluster time of the batch being recovered. Large ID lists are split into queries that share
-   * that floor. Each query's metadata response may advance the floor. If any query fails, no
-   * partial result is returned.
+   * cluster time of the batch being recovered. Name resolution and every query chunk use that
+   * same minimum time, without advancing it from earlier responses. If any query fails, no partial
+   * result is returned.
    *
    * Results match IDs by their exact encoding. Repairing documents whose _id type or encoding
    * changed is outside this client's scope.
@@ -101,6 +106,7 @@ public final class MongoDocumentLookupClient {
    * Callers own asynchronous scheduling, event matching, index submission order, and the total
    * lookup time budget. This client does not set per-command server time limits.
    */
+  /** Returns lookup results in request order, with no partial results if a read fails. */
   public List<LookupResult> lookup(
       String databaseName, UUID collectionUuid, List<BsonValue> ids, BsonTimestamp afterClusterTime)
       throws NamespaceResolutionException {
@@ -108,12 +114,21 @@ public final class MongoDocumentLookupClient {
       return List.of();
     }
     MongoDatabase database = this.batchMongoClient.getDatabase(databaseName);
-    List<LookupResult> results = new ArrayList<>(ids.size());
-    // Queries keep the request order, so their results line up with the requested IDs.
-    for (List<RequestedId> batch : batches(ids)) {
-      results.addAll(lookupBatch(database, collectionUuid, batch, afterClusterTime));
+    // Each aggregate explicitly sends majority and the supplied afterClusterTime. Reuse a
+    // noncausal session without carrying newer response times into later reads.
+    try (ClientSession session =
+        this.batchMongoClient.openSession(
+            ClientSessionOptions.builder().causallyConsistent(false).build())) {
+      // $listCatalog scans the source catalog, so resolve once and reuse the name for all chunks.
+      String name = resolveCollectionName(databaseName, collectionUuid, afterClusterTime, session);
+      List<LookupResult> results = new ArrayList<>(ids.size());
+      // Every chunk checks collectionUUID; a failed check discards the whole lookup.
+      for (List<RequestedId> batch : batches(ids)) {
+        results.addAll(
+            lookupBatch(database, name, collectionUuid, batch, afterClusterTime, session));
+      }
+      return Collections.unmodifiableList(results);
     }
-    return Collections.unmodifiableList(results);
   }
 
   /** A requested ID with its exact key, encoded once. */
@@ -122,17 +137,18 @@ public final class MongoDocumentLookupClient {
   /** Looks up one query's IDs and returns their results in request order. */
   private List<LookupResult> lookupBatch(
       MongoDatabase database,
+      String name,
       UUID collectionUuid,
       List<RequestedId> batch,
-      BsonTimestamp afterClusterTime)
-      throws NamespaceResolutionException {
+      BsonTimestamp afterClusterTime,
+      ClientSession session) {
     BsonArray ids = new BsonArray();
     for (RequestedId requestedId : batch) {
       ids.add(requestedId.id());
     }
     Map<ByteBuffer, RawBsonDocument> documents = new HashMap<>();
     for (RawBsonDocument document :
-        findDocuments(database, collectionUuid, ids, afterClusterTime)) {
+        readDocuments(database, name, collectionUuid, ids, afterClusterTime, session)) {
       documents.put(idKey(document.get("_id")), document);
     }
     List<LookupResult> results = new ArrayList<>(batch.size());
@@ -186,37 +202,50 @@ public final class MongoDocumentLookupClient {
   }
 
   /**
-   * Reads one query. A failed read leaves retries to the caller so it can replay the whole batch.
+   * Resolves the collection's current name for this lookup.
    *
    * @throws NamespaceResolutionException if no collection has the UUID anymore
    */
-  private List<RawBsonDocument> findDocuments(
-      MongoDatabase database, UUID collectionUuid, BsonArray ids, BsonTimestamp afterClusterTime)
+  private String resolveCollectionName(
+      String databaseName,
+      UUID collectionUuid,
+      BsonTimestamp afterClusterTime,
+      ClientSession session)
       throws NamespaceResolutionException {
-    try (ClientSession session =
-        this.batchMongoClient.openSession(
-            ClientSessionOptions.builder().causallyConsistent(true).build())) {
-
-      // Use the batch's event time as the minimum time for the document read.
-      session.advanceOperationTime(afterClusterTime);
-
-      // Look up the collection's current name using the UUID.
-      // With replica-set discovery, name resolution uses the primary, but aggregation may read
-      // from a secondary. Keep both calls in this causal session so the metadata response's
-      // operation time advances the aggregate's afterClusterTime. Otherwise, a lagging secondary
-      // could still see the old name and reject a lookup using the new name. The document read
-      // waits for that time but may include writes newer than the event.
-      BsonDocument collection =
-          database
-              .listCollections(session, BsonDocument.class)
-              .filter(CollectionInfo.uuidFilter(collectionUuid))
-              .first();
-      if (collection == null) {
+    // This aggregation uses majority read concern with the batch's fixed afterClusterTime.
+    // A lagging replica must catch up before we decide that the collection no longer exists.
+    // Collectionless $listCatalog runs on admin; match both the database and collection UUID.
+    //
+    // Example:
+    //   db.getSiblingDB("admin").aggregate([
+    //     {$listCatalog: {}},
+    //     {$match: {db: "myDatabase", "md.options.uuid": expectedUuid}},
+    //     {$project: {name: 1}}
+    //   ])
+    MongoDatabase admin = this.batchMongoClient.getDatabase("admin");
+    var aggregate =
+        new AggregateOperation<>(
+                // The driver ignores the collection name for a database-level aggregation.
+                new MongoNamespace("admin", "_ignored"),
+                List.of(
+                    new BsonDocument("$listCatalog", new BsonDocument()),
+                    new BsonDocument(
+                        "$match",
+                        new BsonDocument("db", new BsonString(databaseName))
+                            .append("md.options.uuid", new BsonBinary(collectionUuid))),
+                    new BsonDocument("$project", new BsonDocument("name", new BsonInt32(1)))),
+                admin.getCodecRegistry().get(BsonDocument.class),
+                AggregationLevel.DATABASE)
+            .batchSize(1);
+    try (BatchCursor<BsonDocument> cursor =
+        this.batchMongoClient.openCursor(
+            new CollectionUuidAggregateOperation<>(aggregate, Optional.empty(), afterClusterTime),
+            session)) {
+      if (!cursor.hasNext()) {
         // Dropped, or recreated under a new UUID by a cross-database rename or resharding.
         throw NamespaceResolutionException.create();
       }
-      String name = collection.getString("name").getValue();
-      return readDocuments(database, name, collectionUuid, ids, session);
+      return cursor.next().getFirst().getString("name").getValue();
     }
   }
 
@@ -229,6 +258,7 @@ public final class MongoDocumentLookupClient {
       String name,
       UUID collectionUuid,
       BsonArray ids,
+      BsonTimestamp afterClusterTime,
       ClientSession session) {
     List<RawBsonDocument> documents = new ArrayList<>();
     // matchCollectionUUIDForUpdateLookup is an option inside a $changeStream stage. This direct
@@ -241,18 +271,21 @@ public final class MongoDocumentLookupClient {
     //     cursor: {}
     //   }
     //
-    // Driver 5.8 has no setter for that option. This wrapper adds it so a rename/name-reuse race
-    // fails the read instead of returning documents from a different collection.
+    // The driver has no setter for collectionUUID or an explicit afterClusterTime. The wrapper
+    // adds both, so each read uses the batch's minimum time and checks the collection's identity.
     //
     // No collation override: use the collection's collation and its _id index.
     var aggregate =
         new CollectionUuidAggregateOperation<>(
-            new MongoNamespace(database.getName(), name),
-            collectionUuid,
-            List.of(
-                new BsonDocument("$match", new BsonDocument("_id", new BsonDocument("$in", ids)))),
-            database.getCodecRegistry().get(RawBsonDocument.class),
-            ids.size());
+            new AggregateOperation<>(
+                    new MongoNamespace(database.getName(), name),
+                    List.of(
+                        new BsonDocument(
+                            "$match", new BsonDocument("_id", new BsonDocument("$in", ids)))),
+                    database.getCodecRegistry().get(RawBsonDocument.class))
+                .batchSize(ids.size()),
+            Optional.of(collectionUuid),
+            afterClusterTime);
     // The driver cursor retains its originating server for getMore and cleanup. Sharing only
     // a session across raw commands would allow them to select different replica-set members.
     try (BatchCursor<RawBsonDocument> cursor =

@@ -31,11 +31,14 @@ import com.mongodb.internal.async.SingleResultCallback;
 import com.mongodb.internal.binding.AsyncReadBinding;
 import com.mongodb.internal.binding.ConnectionSource;
 import com.mongodb.internal.binding.ReadBinding;
+import com.mongodb.internal.client.model.AggregationLevel;
 import com.mongodb.internal.connection.Connection;
 import com.mongodb.internal.connection.NoOpSessionContext;
 import com.mongodb.internal.connection.OperationContext;
+import com.mongodb.internal.operation.AggregateOperation;
 import com.mongodb.internal.operation.BatchCursor;
 import java.util.List;
+import java.util.Optional;
 import java.util.UUID;
 import org.bson.BsonArray;
 import org.bson.BsonBinary;
@@ -123,6 +126,51 @@ public class CollectionUuidAggregateOperationTest {
     verify(driver.source, times(2)).release();
     verify(driver.connection, times(2)).release();
     verifyNoInteractions(driver.otherSource);
+  }
+
+  @Test
+  public void execute_catalogAggregation_addsFixedMajorityReadFloorWithoutUuid() {
+    var driver = new DriverFixture(ServerType.REPLICA_SET_SECONDARY);
+    BsonDocument collection = new BsonDocument("name", new BsonString("renamed"));
+    BsonDocument catalogStage = new BsonDocument("$listCatalog", new BsonDocument());
+    var operation =
+        new CollectionUuidAggregateOperation<>(
+            new AggregateOperation<>(
+                    new MongoNamespace("admin", "_ignored"),
+                    List.of(catalogStage),
+                    new BsonDocumentCodec(),
+                    AggregationLevel.DATABASE)
+                .batchSize(1),
+            Optional.empty(),
+            AFTER_CLUSTER_TIME);
+    BsonDocument response =
+        new BsonDocument("ok", new BsonInt32(1))
+            .append(
+                "cursor",
+                new BsonDocument("id", new BsonInt64(0))
+                    .append("ns", new BsonString("admin.$cmd.aggregate"))
+                    .append("firstBatch", new BsonArray(List.of(collection))));
+    when(driver.connection.command(any(), any(), any(), any(), any(), any()))
+        .thenAnswer(invocation -> decode(invocation.getArgument(4), response));
+
+    List<BsonDocument> result;
+    try (BatchCursor<BsonDocument> cursor = operation.execute(driver.binding, operationContext())) {
+      result = cursor.next();
+      assertThat(cursor.hasNext()).isFalse();
+    }
+
+    assertThat(result).containsExactly(collection);
+    var command = ArgumentCaptor.forClass(BsonDocument.class);
+    verify(driver.connection).command(eq("admin"), command.capture(), any(), any(), any(), any());
+    assertThat(command.getValue())
+        .isEqualTo(
+            new BsonDocument("aggregate", new BsonInt32(1))
+                .append("pipeline", new BsonArray(List.of(catalogStage)))
+                .append("cursor", new BsonDocument("batchSize", new BsonInt32(1)))
+                .append(
+                    "readConcern",
+                    new BsonDocument("level", new BsonString("majority"))
+                        .append("afterClusterTime", AFTER_CLUSTER_TIME)));
   }
 
   @Test
@@ -226,7 +274,10 @@ public class CollectionUuidAggregateOperationTest {
 
   private static CollectionUuidAggregateOperation<RawBsonDocument> operation() {
     return new CollectionUuidAggregateOperation<>(
-        NAMESPACE, COLLECTION_UUID, List.of(MATCH), new RawBsonDocumentCodec(), 2);
+        new AggregateOperation<>(NAMESPACE, List.of(MATCH), new RawBsonDocumentCodec())
+            .batchSize(2),
+        Optional.of(COLLECTION_UUID),
+        AFTER_CLUSTER_TIME);
   }
 
   private static OperationContext operationContext() {
@@ -234,17 +285,19 @@ public class CollectionUuidAggregateOperationTest {
         new NoOpSessionContext() {
           @Override
           public ReadConcern getReadConcern() {
-            return ReadConcern.MAJORITY;
+            // The wrapper must explicitly supply majority instead of relying on the context.
+            return ReadConcern.LOCAL;
           }
 
           @Override
           public boolean isCausallyConsistent() {
-            return true;
+            return false;
           }
 
           @Override
           public BsonTimestamp getOperationTime() {
-            return AFTER_CLUSTER_TIME;
+            // Responses from earlier reads must not increase this operation's requested timestamp.
+            return new BsonTimestamp(456, 7);
           }
         };
     return OperationContext.simpleOperationContext(new TimeoutContext(TimeoutSettings.DEFAULT))
