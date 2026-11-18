@@ -104,10 +104,10 @@ public class SearchQueryAdmissionControlConfigTest {
   }
 
   @Test
-  public void parse_shouldRetryViaLoadBalancerAbsent_defaultsToFalse() throws BsonParseException {
+  public void parse_shouldRetryViaLoadBalancerAbsent_defaultsToTrue() throws BsonParseException {
     BsonDocument doc = new BsonDocument();
     SearchQueryAdmissionControlConfig parsed = parse(doc);
-    assertFalse(parsed.shouldRetryViaLoadBalancer());
+    assertTrue(parsed.shouldRetryViaLoadBalancer());
   }
 
   @Test

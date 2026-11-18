@@ -238,9 +238,8 @@ public class FeatureFlagsTest {
       assertTrue(flags.isEnabled(Feature.CACHE_WARMER));
       assertTrue(flags.isEnabled(Feature.CONCURRENT_INDEX_PARTITION_SEARCH));
       assertTrue(flags.isEnabled(Feature.CANCEL_MERGE));
+      assertTrue(flags.isEnabled(Feature.OVERLOAD_RETRY_SIGNAL));
 
-      // Other disabled-by-default features remain disabled
-      assertFalse(flags.isEnabled(Feature.OVERLOAD_RETRY_SIGNAL));
       // Enabled-by-default features remain enabled
       assertTrue(flags.isEnabled(Feature.ENABLE_VALIDATION_OF_RETURN_STORED_SOURCE));
       assertTrue(flags.isEnabled(Feature.VECTOR_STORED_SOURCE));
@@ -266,9 +265,8 @@ public class FeatureFlagsTest {
       assertTrue(flags.isEnabled(Feature.CACHE_WARMER));
       assertTrue(flags.isEnabled(Feature.CONCURRENT_INDEX_PARTITION_SEARCH));
       assertTrue(flags.isEnabled(Feature.CANCEL_MERGE));
+      assertTrue(flags.isEnabled(Feature.OVERLOAD_RETRY_SIGNAL));
 
-      // Other disabled-by-default features remain disabled
-      assertFalse(flags.isEnabled(Feature.OVERLOAD_RETRY_SIGNAL));
       // Enabled-by-default features remain enabled
       assertTrue(flags.isEnabled(Feature.ENABLE_VALIDATION_OF_RETURN_STORED_SOURCE));
       assertTrue(flags.isEnabled(Feature.VECTOR_STORED_SOURCE));

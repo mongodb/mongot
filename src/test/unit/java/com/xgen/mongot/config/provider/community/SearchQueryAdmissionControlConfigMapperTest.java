@@ -40,9 +40,8 @@ public class SearchQueryAdmissionControlConfigMapperTest {
 
     assertEquals(3.0, settings.threadPoolSizeMultiplier(), 0.0);
     assertEquals(30.0, settings.queueCapacityMultiplier(), 0.0);
-    assertTrue(settings.virtualQueueCapacity());
-    assertEquals(
-        RegularBlockingRequestSettings.Mode.FIXED_POOL_UNBOUNDED_QUEUE, settings.getMode());
+    assertFalse(settings.virtualQueueCapacity());
+    assertEquals(RegularBlockingRequestSettings.Mode.FIXED_POOL_BOUNDED_QUEUE, settings.getMode());
   }
 
   @Test
@@ -64,11 +63,11 @@ public class SearchQueryAdmissionControlConfigMapperTest {
   }
 
   @Test
-  public void shouldRetryViaLoadBalancer_configAbsent_returnsFalse() {
+  public void shouldRetryViaLoadBalancer_configAbsent_returnsTrue() {
     boolean result =
         SearchQueryAdmissionControlConfigMapper.shouldRetryViaLoadBalancer(Optional.empty());
 
-    assertFalse(result);
+    assertTrue(result);
   }
 
   @Test

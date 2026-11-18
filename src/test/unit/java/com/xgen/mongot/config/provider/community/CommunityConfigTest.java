@@ -1311,7 +1311,7 @@ public class CommunityConfigTest {
       assertEquals(5.0, regularBlockingRequest.threadPoolSizeMultiplier(), 0.0);
       assertEquals(50.0, regularBlockingRequest.queueCapacityMultiplier(), 0.0);
       assertFalse(regularBlockingRequest.virtualQueueCapacity());
-      assertFalse(regularBlockingRequest.shouldRetryViaLoadBalancer());
+      assertTrue(regularBlockingRequest.shouldRetryViaLoadBalancer());
     }
 
     @Test

@@ -41,14 +41,14 @@ public record SearchQueryAdmissionControlConfig(
             .booleanField()
             .edition(DeploymentEnvironment.COMMUNITY)
             .optional()
-            .withDefault(Boolean.TRUE);
+            .withDefault(Boolean.FALSE);
 
     public static final Field.WithDefault<Boolean> SHOULD_RETRY_VIA_LOAD_BALANCER =
         Field.builder("shouldRetryViaLoadBalancer")
             .booleanField()
             .edition(DeploymentEnvironment.COMMUNITY)
             .optional()
-            .withDefault(Boolean.FALSE);
+            .withDefault(Boolean.TRUE);
   }
 
   public static SearchQueryAdmissionControlConfig defaults() {
