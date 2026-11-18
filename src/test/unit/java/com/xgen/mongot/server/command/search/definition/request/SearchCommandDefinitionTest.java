@@ -46,7 +46,8 @@ public class SearchCommandDefinitionTest {
         searchWithCursorOptions(),
         searchWithCursorOptionsUnknownField(),
         searchWithOptimizationFlags(),
-        searchWithOptimizationFlagsUnknownField());
+        searchWithOptimizationFlagsUnknownField(),
+        searchWithDeadline());
   }
 
   @Test
@@ -199,6 +200,24 @@ public class SearchCommandDefinitionTest {
                 OptimizationFlagsDefinitionBuilder.builder()
                     .omitSearchDocumentResults(true)
                     .build())
+            .build());
+  }
+
+  private static ValidSpec<SearchCommandDefinition> searchWithDeadline() {
+    return TestSpec.valid(
+        "search-with-deadline",
+        SearchCommandDefinitionBuilder.builder()
+            .collectionName("my-collection")
+            .db("my-database")
+            .collectionUuid(UUID.fromString("522cdf5e-54fc-4230-9d45-49da990e8ea7"))
+            .query(
+                new BsonDocument()
+                    .append(
+                        "text",
+                        new BsonDocument()
+                            .append("path", new BsonString("title"))
+                            .append("query", new BsonString("godfather"))))
+            .deadlineTimestampMs(1234567890123L)
             .build());
   }
 

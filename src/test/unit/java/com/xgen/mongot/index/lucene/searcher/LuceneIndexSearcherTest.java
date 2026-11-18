@@ -9,6 +9,7 @@ import static org.mockito.Mockito.verify;
 import com.xgen.mongot.index.IndexMetricsUpdater;
 import com.xgen.mongot.index.definition.IndexDefinition;
 import com.xgen.mongot.index.lucene.field.FieldName;
+import com.xgen.mongot.index.query.DeadlineExceededException;
 import com.xgen.mongot.util.FieldPath;
 import com.xgen.mongot.util.concurrent.Executors;
 import com.xgen.mongot.util.concurrent.NamedExecutorService;
@@ -16,9 +17,12 @@ import com.xgen.testing.mongot.mock.index.SearchIndex;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.IOException;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicInteger;
 import org.apache.lucene.document.Document;
+import org.apache.lucene.document.Field;
 import org.apache.lucene.document.NumericDocValuesField;
 import org.apache.lucene.document.SortedSetDocValuesField;
+import org.apache.lucene.document.StringField;
 import org.apache.lucene.facet.DrillDownQuery;
 import org.apache.lucene.facet.DrillSideways;
 import org.apache.lucene.facet.FacetsConfig;
@@ -28,7 +32,10 @@ import org.apache.lucene.index.IndexReader;
 import org.apache.lucene.index.IndexWriter;
 import org.apache.lucene.index.IndexWriterConfig;
 import org.apache.lucene.index.NoMergePolicy;
+import org.apache.lucene.index.Term;
 import org.apache.lucene.search.MatchAllDocsQuery;
+import org.apache.lucene.search.TermQuery;
+import org.apache.lucene.search.TopDocs;
 import org.apache.lucene.search.TopScoreDocCollectorManager;
 import org.apache.lucene.store.ByteBuffersDirectory;
 import org.apache.lucene.store.Directory;
@@ -426,6 +433,132 @@ public class LuceneIndexSearcherTest {
     }
   }
 
+  private static LuceneIndexSearcher searcherOverDocs(Directory directory, int numDocs)
+      throws IOException {
+    try (IndexWriter writer = new IndexWriter(directory, new IndexWriterConfig())) {
+      for (int i = 0; i < numDocs; i++) {
+        Document doc = new Document();
+        doc.add(new StringField("field", "value", Field.Store.NO));
+        writer.addDocument(doc);
+      }
+      writer.commit();
+    }
+    return LuceneIndexSearcher.create(
+        DirectoryReader.open(directory),
+        new QueryCacheProvider.DefaultQueryCacheProvider(),
+        Optional.empty(),
+        Optional.empty(),
+        false,
+        false,
+        Optional.empty());
+  }
+
+  private static TopScoreDocCollectorManager topDocsManager() {
+    return new TopScoreDocCollectorManager(10, null, Integer.MAX_VALUE);
+  }
+
+  @Test
+  public void search_noTimeout_returnsAllHits() throws IOException {
+    try (Directory directory = new ByteBuffersDirectory()) {
+      LuceneIndexSearcher searcher = searcherOverDocs(directory, 5);
+
+      TopDocs result = searcher.search(new TermQuery(new Term("field", "value")), topDocsManager());
+
+      assertThat(result.scoreDocs).hasLength(5);
+    }
+  }
+
+  @Test
+  public void search_futureDeadline_returnsAllHits() throws IOException {
+    try (Directory directory = new ByteBuffersDirectory()) {
+      LuceneIndexSearcher searcher = searcherOverDocs(directory, 5);
+      searcher.setTimeout(() -> false);
+
+      TopDocs result = searcher.search(new TermQuery(new Term("field", "value")), topDocsManager());
+
+      assertThat(result.scoreDocs).hasLength(5);
+    }
+  }
+
+  @Test
+  public void search_elapsedDeadline_throwsInsteadOfReturningPartialHits() throws IOException {
+    try (Directory directory = new ByteBuffersDirectory()) {
+      LuceneIndexSearcher searcher = searcherOverDocs(directory, 5);
+      searcher.setTimeout(() -> true);
+
+      Assert.assertThrows(
+          DeadlineExceededException.class,
+          () -> searcher.search(new TermQuery(new Term("field", "value")), topDocsManager()));
+    }
+  }
+
+  @Test
+  public void search_deadlineElapsesWhileCollecting_throws() throws IOException {
+    try (Directory directory = new ByteBuffersDirectory()) {
+      LuceneIndexSearcher searcher = searcherOverDocs(directory, 1_000);
+      AtomicInteger checks = new AtomicInteger();
+      // Let the check before the search and the first scoring chunk pass, then expire.
+      searcher.setTimeout(() -> checks.incrementAndGet() > 2);
+
+      Assert.assertThrows(
+          DeadlineExceededException.class,
+          () -> searcher.search(new TermQuery(new Term("field", "value")), topDocsManager()));
+    }
+  }
+
+  @Test
+  public void search_clockMovesBackAfterLuceneStoppedCollecting_throws() throws IOException {
+    try (Directory directory = new ByteBuffersDirectory()) {
+      LuceneIndexSearcher searcher = searcherOverDocs(directory, 1_000);
+      AtomicInteger checks = new AtomicInteger();
+      // The deadline passes for one check made while Lucene scores, then no longer does, as if the
+      // clock had moved back before the check after the search.
+      searcher.setTimeout(() -> checks.incrementAndGet() == 3);
+
+      Assert.assertThrows(
+          DeadlineExceededException.class,
+          () -> searcher.search(new TermQuery(new Term("field", "value")), topDocsManager()));
+    }
+  }
+
+  @Test
+  public void searchAfter_elapsedDeadline_throws() throws IOException {
+    try (Directory directory = new ByteBuffersDirectory()) {
+      LuceneIndexSearcher searcher = searcherOverDocs(directory, 5);
+      searcher.setTimeout(() -> true);
+
+      Assert.assertThrows(
+          DeadlineExceededException.class,
+          () -> searcher.searchAfter(null, new TermQuery(new Term("field", "value")), 10));
+    }
+  }
+
+  @Test
+  public void search_afterClearingTimeout_returnsAllHits() throws IOException {
+    try (Directory directory = new ByteBuffersDirectory()) {
+      LuceneIndexSearcher searcher = searcherOverDocs(directory, 5);
+      searcher.setTimeout(() -> true);
+      searcher.setTimeout(null);
+
+      TopDocs result = searcher.search(new TermQuery(new Term("field", "value")), topDocsManager());
+
+      assertThat(result.scoreDocs).hasLength(5);
+    }
+  }
+
+  @Test
+  public void search_timeoutSetOnPerRequestCopy_doesNotAffectOriginal() throws IOException {
+    try (Directory directory = new ByteBuffersDirectory()) {
+      LuceneIndexSearcher shared = searcherOverDocs(directory, 5);
+      LuceneIndexSearcher perRequest = LuceneIndexSearcher.create(shared);
+      perRequest.setTimeout(() -> true);
+
+      TopDocs result = shared.search(new TermQuery(new Term("field", "value")), topDocsManager());
+
+      assertThat(result.scoreDocs).hasLength(5);
+    }
+  }
+
   private static final FacetsConfig FACETS_CONFIG = new FacetsConfig();
 
   /**
@@ -474,6 +607,32 @@ public class LuceneIndexSearcherTest {
       searcher.setTimeout(() -> false);
 
       assertThat(drillSidewaysHits(searcher.forDrillSideways(), searcher)).isEqualTo(7);
+    }
+  }
+
+  @Test
+  public void forDrillSideways_deadlineElapsed_searchThrowsDeadlineExceeded() throws IOException {
+    try (Directory directory = new ByteBuffersDirectory()) {
+      LuceneIndexSearcher searcher = facetedSearcher(directory);
+      searcher.setTimeout(() -> true);
+
+      Assert.assertThrows(
+          DeadlineExceededException.class,
+          () -> drillSidewaysHits(searcher.forDrillSideways(), searcher));
+    }
+  }
+
+  @Test
+  public void forDrillSideways_deadlineSetAfterCreation_searchThrowsDeadlineExceeded()
+      throws IOException {
+    try (Directory directory = new ByteBuffersDirectory()) {
+      LuceneIndexSearcher searcher = facetedSearcher(directory);
+      LuceneIndexSearcher drillSidewaysSearcher = searcher.forDrillSideways();
+      searcher.setTimeout(() -> true);
+
+      Assert.assertThrows(
+          DeadlineExceededException.class,
+          () -> drillSidewaysHits(drillSidewaysSearcher, searcher));
     }
   }
 

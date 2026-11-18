@@ -3,6 +3,7 @@ package com.xgen.mongot.index.lucene;
 import static com.xgen.mongot.index.lucene.Comparators.RELEVANCE_COMPARATOR;
 import static com.xgen.mongot.util.Check.checkState;
 
+import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.ImmutableSet;
 import com.google.common.flogger.FluentLogger;
 import com.google.errorprone.annotations.Var;
@@ -24,6 +25,7 @@ import com.xgen.mongot.index.lucene.field.FieldName;
 import com.xgen.mongot.index.lucene.query.pushdown.project.ProjectFactory;
 import com.xgen.mongot.index.lucene.query.pushdown.project.ProjectStage;
 import com.xgen.mongot.index.lucene.query.util.MetaIdRetriever;
+import com.xgen.mongot.index.lucene.searcher.LuceneIndexSearcher;
 import com.xgen.mongot.index.query.sort.SequenceToken;
 import com.xgen.mongot.trace.Tracing;
 import com.xgen.mongot.util.Bytes;
@@ -275,6 +277,11 @@ class LuceneSearchBatchProducer implements BatchProducer {
 
   public BatchSizeStrategy getBatchSizeStrategy() {
     return this.batchSizeStrategy;
+  }
+
+  @VisibleForTesting
+  LuceneIndexSearcher getIndexSearcher() {
+    return this.searcherReference.getIndexSearcher();
   }
 
   public int getIndexPartitionId() {

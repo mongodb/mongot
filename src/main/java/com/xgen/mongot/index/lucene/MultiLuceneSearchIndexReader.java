@@ -17,6 +17,7 @@ import com.xgen.mongot.index.SearchIndexReader;
 import com.xgen.mongot.index.lucene.explain.tracing.Explain;
 import com.xgen.mongot.index.lucene.facet.TokenFacetsStateCache;
 import com.xgen.mongot.index.query.CollectorQuery;
+import com.xgen.mongot.index.query.DeadlineExceededException;
 import com.xgen.mongot.index.query.InvalidQueryException;
 import com.xgen.mongot.index.query.OperatorQuery;
 import com.xgen.mongot.index.query.Query;
@@ -39,6 +40,7 @@ import java.util.Optional;
 import java.util.Queue;
 import java.util.concurrent.Callable;
 import java.util.concurrent.ConcurrentLinkedQueue;
+import java.util.function.LongSupplier;
 import java.util.stream.IntStream;
 import org.apache.lucene.index.FieldInfos;
 import org.apache.lucene.search.TaskExecutor;
@@ -54,11 +56,21 @@ public class MultiLuceneSearchIndexReader implements SearchIndexReader {
   private final List<LuceneSearchIndexReader> readers;
   private final boolean shouldCollectMultiPartitionEmptyBatchProducer;
   private final Optional<TaskExecutor> taskExecutor;
+  private final LongSupplier currentTimeMillis;
 
   MultiLuceneSearchIndexReader(
       List<LuceneSearchIndexReader> readers,
       DynamicFeatureFlagRegistry dynamicFeatureFlagRegistry,
       Optional<NamedExecutorService> concurrentSearchExecutor) {
+    this(readers, dynamicFeatureFlagRegistry, concurrentSearchExecutor, System::currentTimeMillis);
+  }
+
+  @VisibleForTesting
+  MultiLuceneSearchIndexReader(
+      List<LuceneSearchIndexReader> readers,
+      DynamicFeatureFlagRegistry dynamicFeatureFlagRegistry,
+      Optional<NamedExecutorService> concurrentSearchExecutor,
+      LongSupplier currentTimeMillis) {
     var dynamicFeatureFlag = DynamicFeatureFlags.COLLECT_MULTI_PARTITION_EMPTY_SEARCH_PRODUCER;
     this.shouldCollectMultiPartitionEmptyBatchProducer =
         dynamicFeatureFlagRegistry.evaluateClusterInvariant(
@@ -68,6 +80,7 @@ public class MultiLuceneSearchIndexReader implements SearchIndexReader {
         "There must be >= 2 underlying readers to construct MultiLuceneSearchIndexReader.");
     this.readers = readers;
     this.taskExecutor = concurrentSearchExecutor.map(TaskExecutor::new);
+    this.currentTimeMillis = currentTimeMillis;
   }
 
   @Override
@@ -119,6 +132,7 @@ public class MultiLuceneSearchIndexReader implements SearchIndexReader {
     try {
       executeOnAllPartitions(
           query,
+          context,
           i ->
               executeVectorOrOperatorQueryOnPartition(
                   i,
@@ -195,6 +209,7 @@ public class MultiLuceneSearchIndexReader implements SearchIndexReader {
     try {
       executeOnAllPartitions(
           query,
+          context,
           i ->
               executeIntermediateQueryOnPartition(
                   i,
@@ -414,9 +429,15 @@ public class MultiLuceneSearchIndexReader implements SearchIndexReader {
         throws IOException, InvalidQueryException, InterruptedException;
   }
 
-  private void executeOnAllPartitions(Query query, PartitionExecutor partitionExecutor)
+  private void executeOnAllPartitions(
+      Query query, QueryExecutionContext context, PartitionExecutor partitionExecutor)
       throws IOException, InvalidQueryException, InterruptedException {
+    // Each partition also enforces the deadline on its own searcher. These checks stop the fan-out
+    // from starting work on partitions once the deadline has already passed.
+    var timeout =
+        DeadlineQueryTimeout.fromDeadline(context.deadlineTimestampMs(), this.currentTimeMillis);
     if (query.concurrent() && this.taskExecutor.isPresent()) {
+      DeadlineQueryTimeout.throwIfExceeded(timeout);
       Context parentContext = Context.current();
       Queue<Exception> exceptions = new ConcurrentLinkedQueue<>();
       List<Callable<Void>> tasks =
@@ -442,6 +463,7 @@ public class MultiLuceneSearchIndexReader implements SearchIndexReader {
       }
     } else {
       for (int i = 0; i < this.readers.size(); i++) {
+        DeadlineQueryTimeout.throwIfExceeded(timeout);
         partitionExecutor.execute(i);
       }
     }
@@ -516,6 +538,8 @@ public class MultiLuceneSearchIndexReader implements SearchIndexReader {
       case IOException ioException -> throw ioException;
       case InvalidQueryException invalidQueryException -> throw invalidQueryException;
       case InterruptedException interruptedException -> throw interruptedException;
+      // Keep the user-facing timeout type instead of wrapping it in a RuntimeException.
+      case DeadlineExceededException deadlineExceededException -> throw deadlineExceededException;
       // Command handlers distinguish analyzer limits and cancellation from internal failures.
       case RegexLimitExceededException regexLimitExceededException ->
           throw regexLimitExceededException;

@@ -18,7 +18,8 @@ public record SearchCommandDefinition(
     Optional<ExplainDefinition> explain,
     Optional<Integer> intermediateVersion,
     Optional<CursorOptionsDefinition> cursorOptions,
-    Optional<OptimizationFlagsDefinition> optimizationFlags)
+    Optional<OptimizationFlagsDefinition> optimizationFlags,
+    Optional<Long> deadlineTimestampMs)
     implements DocumentEncodable {
 
   static class Fields {
@@ -62,6 +63,9 @@ public record SearchCommandDefinition(
             .allowUnknownFields()
             .optional()
             .noDefault();
+
+    static final Field.Optional<Long> DEADLINE_TIMESTAMP_MS =
+        Field.builder("deadlineTimestampMs").longField().optional().noDefault();
   }
 
   public static final String NAME = "search";
@@ -82,7 +86,8 @@ public record SearchCommandDefinition(
         parser.getField(Fields.EXPLAIN).unwrap(),
         parser.getField(Fields.INTERMEDIATE_VERSION).unwrap(),
         parser.getField(Fields.CURSOR_OPTIONS).unwrap(),
-        parser.getField(Fields.OPTIMIZATION_FLAGS).unwrap());
+        parser.getField(Fields.OPTIMIZATION_FLAGS).unwrap(),
+        parser.getField(Fields.DEADLINE_TIMESTAMP_MS).unwrap());
   }
 
   @Override
@@ -96,6 +101,7 @@ public record SearchCommandDefinition(
         .field(Fields.EXPLAIN, this.explain)
         .field(Fields.INTERMEDIATE_VERSION, this.intermediateVersion)
         .field(Fields.CURSOR_OPTIONS, this.cursorOptions)
+        .field(Fields.DEADLINE_TIMESTAMP_MS, this.deadlineTimestampMs)
         .build();
   }
 }

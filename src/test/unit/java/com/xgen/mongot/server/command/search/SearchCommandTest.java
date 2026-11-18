@@ -62,8 +62,10 @@ import com.xgen.mongot.index.lucene.explain.information.SearchExplainInformation
 import com.xgen.mongot.index.lucene.explain.information.SearchExplainInformationBuilder;
 import com.xgen.mongot.index.lucene.explain.tracing.Explain;
 import com.xgen.mongot.index.query.CollectorQuery;
+import com.xgen.mongot.index.query.DeadlineExceededException;
 import com.xgen.mongot.index.query.InvalidQueryException;
 import com.xgen.mongot.index.query.OperatorQuery;
+import com.xgen.mongot.index.query.QueryExecutionContext;
 import com.xgen.mongot.index.query.SearchQuery;
 import com.xgen.mongot.index.query.aggregation.AggregationNodeStats;
 import com.xgen.mongot.index.query.collectors.FacetCollector;
@@ -123,6 +125,7 @@ import org.junit.experimental.theories.DataPoints;
 import org.junit.experimental.theories.Theories;
 import org.junit.experimental.theories.Theory;
 import org.junit.runner.RunWith;
+import org.mockito.ArgumentCaptor;
 import org.mockito.Mockito;
 
 @RunWith(Theories.class)
@@ -1987,6 +1990,229 @@ public class SearchCommandTest {
         DynamicFeatureFlagConfig.Scope.MONGOT_CLUSTER);
   }
 
+  private static SearchCommandsRegister.BootstrapperMetadata metadataWithSearchQueryTimeout(
+      boolean enabled) {
+    DynamicFeatureFlagRegistry registry =
+        enabled
+            ? new DynamicFeatureFlagRegistry(
+                Optional.of(
+                    List.of(
+                        new DynamicFeatureFlagConfig(
+                            DynamicFeatureFlags.SEARCH_QUERY_TIMEOUT.getName(),
+                            DynamicFeatureFlagConfig.Phase.ENABLED,
+                            List.of(),
+                            List.of(),
+                            0,
+                            DynamicFeatureFlagConfig.Scope.MONGOT_CLUSTER))),
+                Optional.empty(),
+                Optional.empty(),
+                Optional.of(new ObjectId()))
+            : DynamicFeatureFlagRegistry.empty();
+    return new SearchCommandsRegister.BootstrapperMetadata(
+        BOOTSTRAPPER_METADATA.mongotVersion(),
+        BOOTSTRAPPER_METADATA.mongotHostName(),
+        BOOTSTRAPPER_METADATA.mongoDbServerInfoProvider(),
+        BOOTSTRAPPER_METADATA.featureFlags(),
+        registry);
+  }
+
+  private static SearchCommand commandWithDeadline(
+      SearchCommand.Metrics metrics,
+      MongotCursorManager cursorManager,
+      SearchCommandsRegister.BootstrapperMetadata metadata,
+      Optional<Integer> intermediateVersion,
+      long deadlineTimestampMs) {
+    var definition =
+        SearchCommandDefinitionBuilder.builder()
+            .db(DATABASE_NAME)
+            .collectionName(COLLECTION_NAME)
+            .collectionUuid(COLLECTION_UUID)
+            .query(VALID_OPERATOR_QUERY)
+            .deadlineTimestampMs(deadlineTimestampMs);
+    intermediateVersion.ifPresent(definition::intermediate);
+    return new SearchCommand(
+        metrics,
+        cursorManager,
+        new DefaultIndexCatalog(),
+        new InitializedIndexCatalog(),
+        new IncompatibleIndexes(TestMeterRegistry.get()),
+        definition.build(),
+        metadata,
+        CursorConfig.DEFAULT_BSON_SIZE_SOFT_LIMIT,
+        () -> null);
+  }
+
+  @Test
+  public void run_deadlineWithFlagEnabled_passesDeadlineToCursorCreation() throws Exception {
+    var cursorManager = getCursorManager();
+    long deadline = System.currentTimeMillis() + 60_000;
+
+    commandWithDeadline(
+            new SearchCommand.Metrics(mockMetricsFactory()),
+            cursorManager,
+            metadataWithSearchQueryTimeout(true),
+            Optional.empty(),
+            deadline)
+        .run();
+
+    var captor = ArgumentCaptor.forClass(CursorQuery.class);
+    verify(cursorManager)
+        .newCursor(any(), any(), any(), any(), captor.capture(), any(), any(), any());
+    var search = (CursorQuery.Search) captor.getValue();
+    Truth.assertThat(search.context().deadlineTimestampMs()).hasValue(deadline);
+  }
+
+  @Test
+  public void run_intermediateDeadlineWithFlagEnabled_passesDeadlineToCursorCreation()
+      throws Exception {
+    var cursorManager = getCursorManager();
+    long deadline = System.currentTimeMillis() + 60_000;
+
+    commandWithDeadline(
+            new SearchCommand.Metrics(mockMetricsFactory()),
+            cursorManager,
+            metadataWithSearchQueryTimeout(true),
+            Optional.of(1),
+            deadline)
+        .run();
+
+    var captor = ArgumentCaptor.forClass(QueryExecutionContext.class);
+    verify(cursorManager)
+        .newIntermediateCursors(
+            any(), any(), any(), any(), any(), captor.capture(), anyInt(), any(), any(), any());
+    Truth.assertThat(captor.getValue().deadlineTimestampMs()).hasValue(deadline);
+  }
+
+  @Test
+  public void run_deadlineWithFlagDisabled_dropsDeadline() throws Exception {
+    var cursorManager = getCursorManager();
+
+    commandWithDeadline(
+            new SearchCommand.Metrics(mockMetricsFactory()),
+            cursorManager,
+            metadataWithSearchQueryTimeout(false),
+            Optional.empty(),
+            System.currentTimeMillis() - 1_000)
+        .run();
+
+    var captor = ArgumentCaptor.forClass(CursorQuery.class);
+    verify(cursorManager)
+        .newCursor(any(), any(), any(), any(), captor.capture(), any(), any(), any());
+    var search = (CursorQuery.Search) captor.getValue();
+    Truth.assertThat(search.context().deadlineTimestampMs()).isEmpty();
+  }
+
+  private static final BsonDocument MAX_TIME_MS_EXPIRED_RESPONSE =
+      new BsonDocument()
+          .append("ok", new BsonInt32(0))
+          .append("code", new BsonInt32(50))
+          .append("codeName", new BsonString("MaxTimeMSExpired"))
+          .append("errmsg", new BsonString("operation exceeded time limit"));
+
+  /** A cursor manager whose search cursor creation fails because the deadline has passed. */
+  private static MongotCursorManager cursorManagerThatTimesOut() throws Exception {
+    var cursorManager = getCursorManager();
+    doThrow(new DeadlineExceededException())
+        .when(cursorManager)
+        .newCursor(any(), any(), any(), any(), any(CursorQuery.class), any(), any(), any());
+    return cursorManager;
+  }
+
+  private static SearchCommand commandThatTimesOut(SearchCommand.Metrics metrics) throws Exception {
+    return commandWithDeadline(
+        metrics,
+        cursorManagerThatTimesOut(),
+        metadataWithSearchQueryTimeout(true),
+        Optional.empty(),
+        System.currentTimeMillis() - 1_000);
+  }
+
+  @Test
+  public void run_deadlineExceeded_returnsMaxTimeMsExpired() throws Exception {
+    var command = commandThatTimesOut(new SearchCommand.Metrics(mockMetricsFactory()));
+
+    BsonDocument result = command.run();
+
+    Assert.assertEquals(MAX_TIME_MS_EXPIRED_RESPONSE, result);
+  }
+
+  @Test
+  public void run_deadlineExceeded_countsTheTimeout() throws Exception {
+    var metricsFactory = mockMetricsFactory();
+    var command = commandThatTimesOut(new SearchCommand.Metrics(metricsFactory));
+
+    command.run();
+
+    Truth.assertThat(metricsFactory.counter("searchQueriesTimedOut").count()).isEqualTo(1.0);
+  }
+
+  @Test
+  public void run_deadlineExceeded_doesNotCountAnInternalFailure() throws Exception {
+    var metricsFactory = mockMetricsFactory();
+    var command = commandThatTimesOut(new SearchCommand.Metrics(metricsFactory));
+
+    command.run();
+
+    Truth.assertThat(
+            internalFailureCount(
+                metricsFactory, "DeadlineExceededException", ErrorType.USER_FACING_ERROR))
+        .isEqualTo(0.0);
+  }
+
+  @Test
+  public void run_deadline_countsQueryAsHavingDeadline() throws Exception {
+    var metricsFactory = mockMetricsFactory();
+    var command = commandThatTimesOut(new SearchCommand.Metrics(metricsFactory));
+
+    command.run();
+
+    Truth.assertThat(metricsFactory.counter("searchQueriesWithDeadline").count()).isEqualTo(1.0);
+  }
+
+  @Test
+  public void run_intermediateDeadlineExceeded_returnsMaxTimeMsExpired() throws Exception {
+    var cursorManager = getCursorManager();
+    doThrow(new DeadlineExceededException())
+        .when(cursorManager)
+        .newIntermediateCursors(
+            any(), any(), any(), any(), any(), any(), anyInt(), any(), any(), any());
+    var command =
+        commandWithDeadline(
+            new SearchCommand.Metrics(mockMetricsFactory()),
+            cursorManager,
+            metadataWithSearchQueryTimeout(true),
+            Optional.of(1),
+            System.currentTimeMillis() - 1_000);
+
+    BsonDocument result = command.run();
+
+    Assert.assertEquals(MAX_TIME_MS_EXPIRED_RESPONSE, result);
+  }
+
+  @Test
+  public void run_noDeadline_doesNotCountQueryAsHavingDeadline() throws Exception {
+    var metricsFactory = mockMetricsFactory();
+
+    new SearchCommand(
+            new SearchCommand.Metrics(metricsFactory),
+            getCursorManager(),
+            new DefaultIndexCatalog(),
+            new InitializedIndexCatalog(),
+            new IncompatibleIndexes(TestMeterRegistry.get()),
+            SearchCommandDefinitionBuilder.builder()
+                .db(DATABASE_NAME)
+                .collectionName(COLLECTION_NAME)
+                .collectionUuid(COLLECTION_UUID)
+                .query(VALID_OPERATOR_QUERY)
+                .build(),
+            BOOTSTRAPPER_METADATA,
+            CursorConfig.DEFAULT_BSON_SIZE_SOFT_LIMIT,
+            () -> null)
+        .run();
+
+    Truth.assertThat(metricsFactory.counter("searchQueriesWithDeadline").count()).isEqualTo(0.0);
+  }
+
   @Test
   public void testIndexNotInitializedReturnsErrorResponse() throws Exception {
     var retryRegistry =
@@ -2568,6 +2794,23 @@ public class SearchCommandTest {
     Assert.assertEquals(0, result.getInt32("ok").getValue());
     Truth.assertThat(metrics.getSearchVectorSearchQueryCounter().count()).isEqualTo(1.0);
     Truth.assertThat(metrics.getSearchVectorSearchFailedQueryCounter().count()).isEqualTo(1.0);
+  }
+
+  @Test
+  public void searchVectorSearch_deadlineExceeded_countsAttemptButNotFailure() throws Exception {
+    var metrics = searchVectorSearchMetrics(IndexTypeData.IndexTypeTag.TAG_SEARCH);
+    MongotCursorManager cursorManager = mock(MongotCursorManager.class);
+    when(cursorManager.newCursor(
+            any(), any(), any(), any(), any(CursorQuery.class), any(), any(), any()))
+        .thenThrow(new DeadlineExceededException());
+    SearchCommand command =
+        searchVectorSearchCommand(cursorManager, metrics, SEARCH_VECTOR_SEARCH_QUERY);
+
+    BsonDocument result = command.run();
+
+    Assert.assertEquals(MAX_TIME_MS_EXPIRED_RESPONSE, result);
+    Truth.assertThat(metrics.getSearchVectorSearchQueryCounter().count()).isEqualTo(1.0);
+    Truth.assertThat(metrics.getSearchVectorSearchFailedQueryCounter().count()).isEqualTo(0.0);
   }
 
   @Test

@@ -3,6 +3,7 @@ package com.xgen.mongot.index.lucene;
 import com.google.common.util.concurrent.Uninterruptibles;
 import com.google.errorprone.annotations.Var;
 import com.xgen.mongot.index.lucene.searcher.LuceneIndexSearcher;
+import com.xgen.mongot.index.query.DeadlineExceededException;
 import com.xgen.mongot.index.query.InvalidQueryException;
 import com.xgen.mongot.index.query.sort.SequenceToken;
 import com.xgen.mongot.util.CheckedExceptionUtils;
@@ -122,10 +123,10 @@ class LuceneFacetGenericDrillSidewaysSearchManager
             .toList();
 
     // The facet tasks all run on the caller's searcher. Once this method returns or throws, the
-    // caller releases that searcher, so every submitted task has to be done with it by then,
-    // whether it succeeded, failed or the caller was interrupted. That is why the tasks are
-    // awaited without being cancelled. Lucene's TaskExecutor, which the partition fan-out uses,
-    // waits for all of its tasks in the same way.
+    // caller releases that searcher and clears its timeout, so every submitted task has to be done
+    // with it by then, whether it succeeded, failed or the caller was interrupted. That is why the
+    // tasks are awaited without being cancelled. Lucene's TaskExecutor, which the partition
+    // fan-out uses, waits for all of its tasks in the same way.
     List<Future<Void>> drillSidewaysFacetResults = new ArrayList<>();
     @Var RuntimeException submitFailure = null;
     try {
@@ -159,7 +160,11 @@ class LuceneFacetGenericDrillSidewaysSearchManager
       }
       throw interruption;
     }
+
     if (firstFailure != null) {
+      if (firstFailure.getCause() instanceof DeadlineExceededException deadlineExceeded) {
+        throw deadlineExceeded;
+      }
       CheckedExceptionUtils.propagateUnwrappedIfTypeElseRuntime(
           firstFailure, InvalidQueryException.class, IOException.class);
     }

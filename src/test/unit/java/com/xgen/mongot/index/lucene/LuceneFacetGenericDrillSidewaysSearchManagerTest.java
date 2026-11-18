@@ -19,6 +19,7 @@ import com.xgen.mongot.index.lucene.codec.LuceneCodec;
 import com.xgen.mongot.index.lucene.searcher.LuceneSearcherFactory;
 import com.xgen.mongot.index.lucene.searcher.LuceneSearcherManager;
 import com.xgen.mongot.index.lucene.searcher.QueryCacheProvider;
+import com.xgen.mongot.index.query.DeadlineExceededException;
 import com.xgen.mongot.index.query.InvalidQueryException;
 import com.xgen.mongot.util.concurrent.Executors;
 import com.xgen.mongot.util.concurrent.NamedExecutorService;
@@ -171,6 +172,28 @@ public class LuceneFacetGenericDrillSidewaysSearchManagerTest {
     assertThat(result.luceneExhausted).isTrue(); // Should be exhausted with small dataset
   }
 
+  @Theory
+  public void initialSearch_facetSearchHitsDeadline_propagatesDeadlineExceeded(
+      Optional<NamedExecutorService> concurrentFacetExecutor)
+      throws IOException, InvalidQueryException {
+    // The concurrent variant sees the failure wrapped in an ExecutionException by Future.get().
+    when(this.mockGenericDrillSideways.searchSafe(
+            any(DrillDownQuery.class), any(CollectorManager.class)))
+        .thenThrow(new DeadlineExceededException());
+    this.facetQueries.put(FACET_1, this.mockLuceneDrillSideways);
+    LuceneFacetGenericDrillSidewaysSearchManager searchManager =
+        new LuceneFacetGenericDrillSidewaysSearchManager(
+            this.testQuery,
+            this.facetQueries,
+            Optional.empty(),
+            Optional.empty(),
+            concurrentFacetExecutor);
+
+    assertThrows(
+        DeadlineExceededException.class,
+        () -> searchManager.initialSearch(this.searcherReference, 10));
+  }
+
   @Test
   public void initialSearch_facetFailsWhileAnotherIsRunning_waitsForRunningFacetBeforeThrowing()
       throws Exception {
@@ -214,6 +237,57 @@ public class LuceneFacetGenericDrillSidewaysSearchManagerTest {
       releaseSlowFacet.countDown();
       assertThat(search.finishesWithin(10_000)).isTrue();
       assertThat(search.thrown()).isInstanceOf(IOException.class);
+    } finally {
+      releaseSlowFacet.countDown();
+      Executors.shutdownOrFail(executor);
+    }
+  }
+
+  @Test
+  public void
+      initialSearch_facetHitsDeadlineWhileAnotherIsRunning_waitsForRunningFacetBeforeThrowing()
+          throws Exception {
+    var executor = spy(Executors.fixedSizeThreadPool("test", 2, new SimpleMeterRegistry()));
+    var submittedFacets = new CopyOnWriteArrayList<Future<?>>();
+    var slowFacetStarted = new CountDownLatch(1);
+    var releaseSlowFacet = new CountDownLatch(1);
+    try {
+      doAnswer(
+              invocation -> {
+                Future<?> facet = (Future<?>) invocation.callRealMethod();
+                submittedFacets.add(facet);
+                return facet;
+              })
+          .when(executor)
+          .submit(any(Callable.class));
+      var deadlineFacet = mock(MongotDrillSideways.class);
+      when(deadlineFacet.searchSafe(any(DrillDownQuery.class), any(CollectorManager.class)))
+          .thenAnswer(
+              invocation -> {
+                // Only fail once the other facet is running on the shared searcher.
+                Uninterruptibles.awaitUninterruptibly(slowFacetStarted);
+                throw new DeadlineExceededException();
+              });
+      var slowFacet = facetRunningUntil(slowFacetStarted, releaseSlowFacet, new ArrayList<>());
+      // A LinkedHashMap keeps the facet that hits the deadline first, so it is the first one
+      // submitted.
+      this.facetQueries = new LinkedHashMap<>();
+      this.facetQueries.put(FACET_1, drillSidewaysOver(deadlineFacet));
+      this.facetQueries.put(FACET_2, drillSidewaysOver(slowFacet));
+      var searchManager = concurrentSearchManager(executor);
+
+      var search = new SearchCall(() -> searchManager.initialSearch(this.searcherReference, 10));
+      assertThat(slowFacetStarted.await(10, TimeUnit.SECONDS)).isTrue();
+      // Wait until that facet has completed, so the check below runs after its deadline failure.
+      var deadlineFacetFuture = submittedFacets.get(0);
+      assertThrows(ExecutionException.class, () -> deadlineFacetFuture.get(10, TimeUnit.SECONDS));
+
+      // The slow facet is still using the searcher, so the deadline must not be reported yet.
+      assertThat(search.finishesWithin(500)).isFalse();
+
+      releaseSlowFacet.countDown();
+      assertThat(search.finishesWithin(10_000)).isTrue();
+      assertThat(search.thrown()).isInstanceOf(DeadlineExceededException.class);
     } finally {
       releaseSlowFacet.countDown();
       Executors.shutdownOrFail(executor);

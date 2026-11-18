@@ -2,12 +2,14 @@ package com.xgen.mongot.index.lucene;
 
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.flogger.FluentLogger;
+import com.google.errorprone.annotations.Var;
 import com.mongodb.lang.Nullable;
 import com.xgen.mongot.index.definition.FacetableStringFieldDefinition;
 import com.xgen.mongot.index.definition.FieldTypeDefinition;
 import com.xgen.mongot.index.lucene.facet.TokenFacetsStateCache;
 import com.xgen.mongot.index.lucene.facet.TokenSsdvFacetState;
 import com.xgen.mongot.index.lucene.field.FieldName;
+import com.xgen.mongot.index.query.DeadlineExceededException;
 import com.xgen.mongot.index.query.InvalidQueryException;
 import com.xgen.mongot.index.query.collectors.FacetCollector;
 import com.xgen.mongot.index.query.collectors.FacetDefinition;
@@ -202,6 +204,13 @@ public class MongotDrillSideways extends DrillSideways {
     try {
       return super.search(query, hitCollectorManager);
     } catch (RuntimeException e) {
+      // The concurrent path wraps whatever its worker threads threw in an ExecutionException inside
+      // a RuntimeException, so the deadline failure can sit more than one cause deep.
+      for (@Var Throwable cause = e; cause != null; cause = cause.getCause()) {
+        if (cause instanceof DeadlineExceededException deadlineExceeded) {
+          throw deadlineExceeded;
+        }
+      }
       CheckedExceptionUtils.propagateCheckedIfType(e, InvalidQueryException.class);
       throw e;
     }

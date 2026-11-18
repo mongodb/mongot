@@ -26,6 +26,7 @@ import com.xgen.mongot.index.lucene.query.custom.MongotKnnFloatQuery;
 import com.xgen.mongot.index.lucene.query.util.BooleanComposer;
 import com.xgen.mongot.index.lucene.searcher.LuceneIndexSearcher;
 import com.xgen.mongot.index.lucene.searcher.QueryCacheProvider;
+import com.xgen.mongot.index.query.DeadlineExceededException;
 import com.xgen.mongot.util.bson.Vector;
 import com.xgen.mongot.util.timers.InvocationCountingTimer;
 import com.xgen.testing.LuceneIndexRule;
@@ -39,6 +40,7 @@ import java.util.Collections;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.apache.lucene.document.Document;
@@ -49,16 +51,21 @@ import org.apache.lucene.index.DirectoryReader;
 import org.apache.lucene.index.IndexReader;
 import org.apache.lucene.index.IndexWriter;
 import org.apache.lucene.index.IndexWriterConfig;
+import org.apache.lucene.index.LeafReaderContext;
 import org.apache.lucene.index.NoMergePolicy;
 import org.apache.lucene.index.Term;
 import org.apache.lucene.index.VectorSimilarityFunction;
 import org.apache.lucene.search.BooleanQuery;
+import org.apache.lucene.search.CollectorManager;
+import org.apache.lucene.search.FilterLeafCollector;
+import org.apache.lucene.search.LeafCollector;
 import org.apache.lucene.search.MatchAllDocsQuery;
 import org.apache.lucene.search.MatchNoDocsQuery;
 import org.apache.lucene.search.Query;
 import org.apache.lucene.search.ScoreDoc;
 import org.apache.lucene.search.TermQuery;
 import org.apache.lucene.search.TopScoreDocCollectorManager;
+import org.apache.lucene.search.TotalHitCountCollector;
 import org.apache.lucene.store.Directory;
 import org.apache.lucene.store.MMapDirectory;
 import org.junit.After;
@@ -170,6 +177,63 @@ public class ProfilingIndexSearcherTest {
           new QueryProfiler(),
           new CollectorTimingFeatureExplainer(),
           new MetadataFeatureExplainer());
+    }
+
+    @Test
+    public void search_timeoutExpiresWithDeletedDocs_stopsDuringCollection() throws IOException {
+      int numDocs = 10_000;
+      addDocumentsWithOneDeleted(numDocs);
+
+      var indexSearcher = newProfilingSearcher();
+      // The timeout elapses once the collector has seen the first document, so the search can only
+      // stop early if the per document loop checks it.
+      var collected = new AtomicInteger();
+      indexSearcher.setTimeout(() -> collected.get() > 0);
+
+      Assert.assertThrows(
+          DeadlineExceededException.class,
+          () -> indexSearcher.search(new MatchAllDocsQuery(), countingCollectorManager(collected)));
+      Truth.assertThat(collected.get()).isLessThan(numDocs - 1);
+    }
+
+    /**
+     * A deleted document gives the segment live docs, which sends the search down the per document
+     * loop instead of the bulk scorer.
+     */
+    private void addDocumentsWithOneDeleted(int numDocs) throws IOException {
+      for (int i = 0; i < numDocs; i++) {
+        var doc = new Document();
+        doc.add(new StringField("id", Integer.toString(i), Field.Store.NO));
+        this.validator.getIndexWriter().addDocument(doc);
+      }
+      this.validator.getIndexWriter().deleteDocuments(new Term("id", "0"));
+      this.validator.getIndexWriter().commit();
+    }
+
+    private static CollectorManager<TotalHitCountCollector, Integer> countingCollectorManager(
+        AtomicInteger collected) {
+      return new CollectorManager<>() {
+        @Override
+        public TotalHitCountCollector newCollector() {
+          return new TotalHitCountCollector() {
+            @Override
+            public LeafCollector getLeafCollector(LeafReaderContext context) throws IOException {
+              return new FilterLeafCollector(super.getLeafCollector(context)) {
+                @Override
+                public void collect(int doc) throws IOException {
+                  collected.incrementAndGet();
+                  super.collect(doc);
+                }
+              };
+            }
+          };
+        }
+
+        @Override
+        public Integer reduce(Collection<TotalHitCountCollector> collectors) {
+          return collectors.stream().mapToInt(TotalHitCountCollector::getTotalHits).sum();
+        }
+      };
     }
 
     @Test

@@ -22,6 +22,7 @@ public class SearchCommandDefinitionBuilder {
 
   private Optional<CursorOptionsDefinition> cursorOptions = Optional.empty();
   private Optional<OptimizationFlagsDefinition> optimizationFlags = Optional.empty();
+  private Optional<Long> deadlineTimestampMs = Optional.empty();
 
   public static SearchCommandDefinitionBuilder builder() {
     return new SearchCommandDefinitionBuilder();
@@ -73,6 +74,11 @@ public class SearchCommandDefinitionBuilder {
     return this;
   }
 
+  public SearchCommandDefinitionBuilder deadlineTimestampMs(long deadlineTimestampMs) {
+    this.deadlineTimestampMs = Optional.of(deadlineTimestampMs);
+    return this;
+  }
+
   /** Builds the SearchCommandDefinition. */
   public SearchCommandDefinition build() {
     Check.isPresent(this.db, "db");
@@ -89,6 +95,7 @@ public class SearchCommandDefinitionBuilder {
         this.explain,
         this.intermediate,
         this.cursorOptions,
-        this.optimizationFlags);
+        this.optimizationFlags,
+        this.deadlineTimestampMs);
   }
 }

@@ -39,6 +39,7 @@ import com.xgen.mongot.index.lucene.explain.explainers.AggregationFeatureExplain
 import com.xgen.mongot.index.lucene.explain.explainers.MetadataFeatureExplainer;
 import com.xgen.mongot.index.lucene.explain.tracing.Explain;
 import com.xgen.mongot.index.lucene.explain.tracing.ExplainQueryState;
+import com.xgen.mongot.index.query.DeadlineExceededException;
 import com.xgen.mongot.index.query.InvalidQueryException;
 import com.xgen.mongot.index.query.OperatorQuery;
 import com.xgen.mongot.index.query.Query;
@@ -66,6 +67,7 @@ import com.xgen.mongot.util.FieldPath;
 import com.xgen.mongot.util.UserFacingException;
 import com.xgen.mongot.util.bson.parser.BsonDocumentParser;
 import com.xgen.mongot.util.bson.parser.BsonParseException;
+import com.xgen.mongot.util.mongodb.Errors;
 import com.xgen.mongot.util.mongodb.MongoDbVersion;
 import com.xgen.mongot.util.regex.RegexBudget;
 import com.xgen.mongot.util.regex.RegexInterruptedException;
@@ -78,6 +80,7 @@ import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.TimeUnit;
@@ -158,6 +161,9 @@ public class SearchCommand implements Command {
     try (var guard = Tracing.searchSpanGuard("SearchCommand.run");
         var regexScope = RegexBudget.openScope()) {
       this.metrics.searchCommandsTotalCount.increment();
+      this.definition
+          .deadlineTimestampMs()
+          .ifPresent(ignored -> this.metrics.searchQueriesWithDeadline.increment());
       QueryOptimizationFlags queryOptimizationFlags =
           this.definition
               .optimizationFlags()
@@ -201,7 +207,6 @@ public class SearchCommand implements Command {
               ? index.map(idx -> idx.getMetricsUpdater().getQueryingMetricsUpdater())
               : Optional.empty();
       searchVectorSearchMetrics.ifPresent(m -> m.getSearchVectorSearchQueryCounter().increment());
-      @Var boolean succeeded = false;
       try {
         if (index.isPresent()) {
           validateAutoEmbedQueryPaths(
@@ -225,7 +230,7 @@ public class SearchCommand implements Command {
                       .getCachedMongoDbServerInfo()
                       .mongoDbVersion());
 
-          QueryExecutionContext executionContext = QueryExecutionContext.empty();
+          QueryExecutionContext executionContext = buildQueryExecutionContext();
           try (var cursorGuard = new CursorGuard(this.createdCursorIds, this.cursorManager)) {
             BsonDocument batch;
             if (this.definition.intermediateVersion().isEmpty()) {
@@ -250,15 +255,16 @@ public class SearchCommand implements Command {
             if (populateCursorResult) {
               cursorGuard.keepCursors();
             }
-            succeeded = true;
             return batch;
           }
         }
-      } finally {
-        if (!succeeded) {
+      } catch (Exception | Error e) {
+        // A timeout is counted by searchQueriesTimedOut, not as a failed query.
+        if (!(e instanceof DeadlineExceededException)) {
           searchVectorSearchMetrics.ifPresent(
               m -> m.getSearchVectorSearchFailedQueryCounter().increment());
         }
+        throw e;
       }
     } catch (RegexLimitExceededException e) {
       this.metrics.regexAnalysisLimitExceeded.increment();
@@ -267,6 +273,10 @@ public class SearchCommand implements Command {
       return MessageUtils.createErrorBody(e);
     } catch (BsonParseException | InvalidQueryException e) {
       return handleInvalidQueryException(e);
+    } catch (DeadlineExceededException e) {
+      this.metrics.searchQueriesTimedOut.increment();
+      return MessageUtils.createError(
+          Errors.MAX_TIME_MS_EXPIRED, Objects.requireNonNull(e.getMessage()));
     } catch (Exception e) {
       // Unwrap RuntimeExceptions to check if they mask a user-facing InvalidQueryException.
       if (e instanceof RuntimeException && e.getCause() instanceof InvalidQueryException) {
@@ -301,6 +311,16 @@ public class SearchCommand implements Command {
       }
       return MessageUtils.createErrorBody(e);
     }
+  }
+
+  private QueryExecutionContext buildQueryExecutionContext() {
+    Optional<Long> deadlineTimestampMs =
+        this.metadata
+                .dynamicFeatureFlagRegistry()
+                .evaluateClusterInvariant(DynamicFeatureFlags.SEARCH_QUERY_TIMEOUT)
+            ? this.definition.deadlineTimestampMs()
+            : Optional.empty();
+    return QueryExecutionContext.withDeadline(deadlineTimestampMs);
   }
 
   // Utility method to handle invalid query exceptions that are caught explicitly or wrapped.
@@ -780,6 +800,8 @@ public class SearchCommand implements Command {
     private final Counter nonexistentIndexQueries;
     private final Counter queriesAgainstView;
     private final Counter queriesAgainstViewSourceCollection;
+    private final Counter searchQueriesWithDeadline;
+    private final Counter searchQueriesTimedOut;
 
     Metrics(MetricsFactory metricsFactory) {
       this.metricsFactory = metricsFactory;
@@ -793,6 +815,8 @@ public class SearchCommand implements Command {
       this.queriesAgainstView = metricsFactory.counter("queriesAgainstView");
       this.queriesAgainstViewSourceCollection =
           metricsFactory.counter("queriesAgainstViewSourceCollection");
+      this.searchQueriesWithDeadline = metricsFactory.counter("searchQueriesWithDeadline");
+      this.searchQueriesTimedOut = metricsFactory.counter("searchQueriesTimedOut");
     }
 
     /** Emit failure metrics with the same set of label keys. */

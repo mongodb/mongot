@@ -2,6 +2,7 @@ package com.xgen.mongot.index.lucene;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertNotNull;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
@@ -12,26 +13,42 @@ import com.xgen.mongot.index.definition.TokenFieldDefinition;
 import com.xgen.mongot.index.lucene.facet.TokenFacetsStateCache;
 import com.xgen.mongot.index.lucene.facet.TokenSsdvFacetState;
 import com.xgen.mongot.index.lucene.field.FieldName;
+import com.xgen.mongot.index.lucene.searcher.LuceneIndexSearcher;
+import com.xgen.mongot.index.lucene.searcher.QueryCacheProvider;
+import com.xgen.mongot.index.query.DeadlineExceededException;
 import com.xgen.mongot.index.query.InvalidQueryException;
 import com.xgen.mongot.index.query.collectors.FacetCollector;
 import com.xgen.mongot.index.query.collectors.FacetDefinition;
 import com.xgen.mongot.util.FieldPath;
+import com.xgen.mongot.util.concurrent.Executors;
+import com.xgen.mongot.util.concurrent.NamedExecutorService;
 import com.xgen.testing.mongot.index.query.collectors.FacetCollectorBuilder;
 import com.xgen.testing.mongot.index.query.operators.OperatorBuilder;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.IOException;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import org.apache.lucene.document.Document;
+import org.apache.lucene.facet.DrillDownQuery;
 import org.apache.lucene.facet.FacetResult;
 import org.apache.lucene.facet.Facets;
 import org.apache.lucene.facet.FacetsCollector;
 import org.apache.lucene.facet.FacetsConfig;
 import org.apache.lucene.facet.MultiFacets;
 import org.apache.lucene.facet.range.LongRange;
+import org.apache.lucene.facet.sortedset.SortedSetDocValuesFacetField;
 import org.apache.lucene.facet.sortedset.SortedSetDocValuesReaderState;
+import org.apache.lucene.index.DirectoryReader;
+import org.apache.lucene.index.IndexWriter;
+import org.apache.lucene.index.IndexWriterConfig;
 import org.apache.lucene.index.SortedSetDocValues;
 import org.apache.lucene.search.IndexSearcher;
+import org.apache.lucene.search.MatchAllDocsQuery;
+import org.apache.lucene.search.TopScoreDocCollectorManager;
+import org.apache.lucene.store.ByteBuffersDirectory;
+import org.apache.lucene.store.Directory;
 import org.bson.BsonDateTime;
 import org.bson.BsonDouble;
 import org.bson.BsonValue;
@@ -39,6 +56,8 @@ import org.junit.Before;
 import org.junit.Test;
 
 public class MongotDrillSidewaysTest {
+  private static final FacetsConfig FACETS_CONFIG = new FacetsConfig();
+
   private static final String STRING_FACET_NAME = "stringFacet";
   private static final String NUMERIC_FACET_NAME = "numericFacet";
   private static final String DATE_FACET_NAME = "dateFacet";
@@ -170,6 +189,82 @@ public class MongotDrillSidewaysTest {
         this.mongotDrillSideways.buildFacetsResult(drillSidewaysCollectors, sidewaysDims);
 
     validateFacetsResult(result, DATE_FACET_PATH);
+  }
+
+  @Test
+  public void searchSafe_sequentialAndDeadlineExceeded_throwsDeadlineExceeded() throws Exception {
+    try (Directory directory = facetedDirectory()) {
+      MongotDrillSideways drillSideways =
+          drillSidewaysWithElapsedDeadline(directory, Optional.empty());
+
+      assertThrows(
+          DeadlineExceededException.class,
+          () -> drillSideways.searchSafe(drillDownOnFirstValue(), topHitsManager()));
+    }
+  }
+
+  @Test
+  public void searchSafe_concurrentAndDeadlineExceeded_throwsDeadlineExceeded() throws Exception {
+    NamedExecutorService executor =
+        Executors.fixedSizeThreadScheduledExecutor("test", 4, new SimpleMeterRegistry());
+    try (Directory directory = facetedDirectory()) {
+      MongotDrillSideways drillSideways =
+          drillSidewaysWithElapsedDeadline(directory, Optional.of(executor));
+
+      assertThrows(
+          DeadlineExceededException.class,
+          () -> drillSideways.searchSafe(drillDownOnFirstValue(), topHitsManager()));
+    } finally {
+      executor.shutdown();
+    }
+  }
+
+  /** An in-memory index of 20 documents over three values of the "dim" facet. */
+  private static Directory facetedDirectory() throws IOException {
+    Directory directory = new ByteBuffersDirectory();
+    try (IndexWriter writer = new IndexWriter(directory, new IndexWriterConfig())) {
+      for (int i = 0; i < 20; i++) {
+        Document doc = new Document();
+        doc.add(new SortedSetDocValuesFacetField("dim", "value" + i % 3));
+        writer.addDocument(FACETS_CONFIG.build(doc));
+      }
+      writer.commit();
+    }
+    return directory;
+  }
+
+  /** Drill sideways over the searcher a request would use, whose deadline has already passed. */
+  private MongotDrillSideways drillSidewaysWithElapsedDeadline(
+      Directory directory, Optional<NamedExecutorService> executor) throws IOException {
+    LuceneIndexSearcher requestSearcher =
+        LuceneIndexSearcher.create(
+            DirectoryReader.open(directory),
+            new QueryCacheProvider.DefaultQueryCacheProvider(),
+            Optional.empty(),
+            Optional.empty(),
+            false,
+            false,
+            Optional.empty());
+    requestSearcher.setTimeout(() -> true);
+    return new MongotDrillSideways(
+        requestSearcher.forDrillSideways(),
+        FACETS_CONFIG,
+        this.collector,
+        this.facetContext,
+        Optional.empty(),
+        Optional.empty(),
+        Optional.empty(),
+        executor);
+  }
+
+  private static DrillDownQuery drillDownOnFirstValue() {
+    DrillDownQuery drillDownQuery = new DrillDownQuery(FACETS_CONFIG, new MatchAllDocsQuery());
+    drillDownQuery.add("dim", "value0");
+    return drillDownQuery;
+  }
+
+  private static TopScoreDocCollectorManager topHitsManager() {
+    return new TopScoreDocCollectorManager(10, null, Integer.MAX_VALUE);
   }
 
   // Helper Methods (Placed at Bottom for Organization)

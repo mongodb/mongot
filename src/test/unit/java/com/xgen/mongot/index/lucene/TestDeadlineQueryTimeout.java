@@ -5,6 +5,7 @@ import static org.junit.Assert.assertThrows;
 
 import com.xgen.mongot.index.query.DeadlineExceededException;
 import java.util.Optional;
+import java.util.concurrent.atomic.AtomicLong;
 import org.apache.lucene.index.QueryTimeout;
 import org.junit.Test;
 
@@ -21,6 +22,20 @@ public class TestDeadlineQueryTimeout {
   public void shouldExitAfterDeadline() {
     long pastDeadline = System.currentTimeMillis() - 1;
     var timeout = new DeadlineQueryTimeout(pastDeadline);
+    assertThat(timeout.shouldExit()).isTrue();
+  }
+
+  @Test
+  public void shouldExit_injectedClockBeforeDeadline_returnsFalse() {
+    var timeout = new DeadlineQueryTimeout(100, new AtomicLong(99)::get);
+
+    assertThat(timeout.shouldExit()).isFalse();
+  }
+
+  @Test
+  public void shouldExit_injectedClockAtDeadline_returnsTrue() {
+    var timeout = new DeadlineQueryTimeout(100, new AtomicLong(100)::get);
+
     assertThat(timeout.shouldExit()).isTrue();
   }
 

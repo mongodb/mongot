@@ -295,12 +295,20 @@ public class LuceneSearchIndexReader implements SearchIndexReader {
       ensureOpen("query");
       var searcherReference = createSearcherReference(query.concurrent());
       try {
-        return query(
-            query,
-            searcherReference,
-            queryCursorOptions,
-            batchSizeStrategy,
-            queryOptimizationFlags);
+        var searcher = searcherReference.getIndexSearcher();
+        DeadlineQueryTimeout.fromDeadline(context.deadlineTimestampMs())
+            .ifPresent(searcher::setTimeout);
+        var result =
+            query(
+                query,
+                searcherReference,
+                queryCursorOptions,
+                batchSizeStrategy,
+                queryOptimizationFlags);
+        // The searcher outlives this call inside the cursor, and later getMore searches must not
+        // inherit this command's deadline.
+        searcher.setTimeout(null);
+        return result;
       } catch (Exception e) {
         searcherReference.close();
         throw e;
@@ -446,12 +454,18 @@ public class LuceneSearchIndexReader implements SearchIndexReader {
       ensureOpen("query");
       var searcherReference = createSearcherReference(query.concurrent());
       try {
-        return intermediateQuery(
-            query,
-            searcherReference,
-            queryCursorOptions,
-            batchSizeStrategy,
-            queryOptimizationFlags);
+        var searcher = searcherReference.getIndexSearcher();
+        DeadlineQueryTimeout.fromDeadline(context.deadlineTimestampMs())
+            .ifPresent(searcher::setTimeout);
+        var result =
+            intermediateQuery(
+                query,
+                searcherReference,
+                queryCursorOptions,
+                batchSizeStrategy,
+                queryOptimizationFlags);
+        searcher.setTimeout(null);
+        return result;
       } catch (Exception e) {
         searcherReference.close();
         throw e;

@@ -27,6 +27,7 @@ java_library(
         "//src/main/java/com/xgen/mongot/index/lucene/facet",
         "//src/main/java/com/xgen/mongot/index/lucene/field",
         "//src/main/java/com/xgen/mongot/index/lucene/similarity",
+        "//src/main/java/com/xgen/mongot/index/query",
         "//src/main/java/com/xgen/mongot/metrics",
         "//src/main/java/com/xgen/mongot/util",
         "@maven//:com_google_errorprone_error_prone_annotations",

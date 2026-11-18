@@ -103,6 +103,12 @@ public enum DynamicFeatureFlags {
    */
   VECTOR_SEARCH_QUERY_TIMEOUT("mongot.featureFlag.enableVectorSearchQueryTimeout", false),
   /**
+   * When enabled, {@code $search} and {@code $searchMeta} enforce the wall-clock deadline ({@code
+   * deadlineTimestampMs}) supplied by mongod, failing the query with a timeout error once it
+   * elapses. When disabled, the deadline is ignored and queries run to completion.
+   */
+  SEARCH_QUERY_TIMEOUT("mongot.featureFlag.enableSearchQueryTimeout", false),
+  /**
    * When enabled, parks (closes) the change-stream cursor of an index that has seen no change
    * events for the configured inactivity threshold, and reactivates it when activity resumes. Gates
    * parking behavior only; inactivity detection and logging are always on.

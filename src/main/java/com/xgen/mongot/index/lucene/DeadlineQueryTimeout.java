@@ -2,6 +2,7 @@ package com.xgen.mongot.index.lucene;
 
 import com.xgen.mongot.index.query.DeadlineExceededException;
 import java.util.Optional;
+import java.util.function.LongSupplier;
 import org.apache.lucene.index.QueryTimeout;
 
 /**
@@ -12,18 +13,31 @@ import org.apache.lucene.index.QueryTimeout;
 public class DeadlineQueryTimeout implements QueryTimeout {
 
   private final long deadlineMs;
+  private final LongSupplier currentTimeMillis;
 
   public DeadlineQueryTimeout(long deadlineTimestampMs) {
+    this(deadlineTimestampMs, System::currentTimeMillis);
+  }
+
+  /** Reads the current time from {@code currentTimeMillis}, so a test can control the clock. */
+  DeadlineQueryTimeout(long deadlineTimestampMs, LongSupplier currentTimeMillis) {
     this.deadlineMs = deadlineTimestampMs;
+    this.currentTimeMillis = currentTimeMillis;
   }
 
   @Override
   public boolean shouldExit() {
-    return System.currentTimeMillis() >= this.deadlineMs;
+    return this.currentTimeMillis.getAsLong() >= this.deadlineMs;
   }
 
   public static Optional<QueryTimeout> fromDeadline(Optional<Long> deadlineTimestampMs) {
     return deadlineTimestampMs.map(DeadlineQueryTimeout::new);
+  }
+
+  static Optional<QueryTimeout> fromDeadline(
+      Optional<Long> deadlineTimestampMs, LongSupplier currentTimeMillis) {
+    return deadlineTimestampMs.map(
+        deadline -> new DeadlineQueryTimeout(deadline, currentTimeMillis));
   }
 
   /**

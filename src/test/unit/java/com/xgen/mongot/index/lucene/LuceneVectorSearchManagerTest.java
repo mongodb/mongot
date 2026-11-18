@@ -3,6 +3,7 @@ package com.xgen.mongot.index.lucene;
 import static com.google.common.truth.Truth.assertThat;
 import static com.xgen.mongot.util.bson.FloatVector.OriginalType.NATIVE;
 import static org.apache.lucene.index.VectorSimilarityFunction.EUCLIDEAN;
+import static org.junit.Assert.assertThrows;
 
 import com.xgen.mongot.featureflag.FeatureFlags;
 import com.xgen.mongot.index.IndexMetricsUpdater;
@@ -18,6 +19,7 @@ import com.xgen.mongot.index.lucene.query.util.WrappedToParentBlockJoinQuery;
 import com.xgen.mongot.index.lucene.searcher.LuceneSearcherFactory;
 import com.xgen.mongot.index.lucene.searcher.LuceneSearcherManager;
 import com.xgen.mongot.index.lucene.searcher.QueryCacheProvider;
+import com.xgen.mongot.index.query.DeadlineExceededException;
 import com.xgen.mongot.util.FieldPath;
 import com.xgen.mongot.util.bson.FloatVector;
 import com.xgen.mongot.util.bson.Vector;
@@ -54,6 +56,10 @@ public class LuceneVectorSearchManagerTest {
 
   private static final IndexMetricsUpdater.QueryingMetricsUpdater metrics =
       new IndexMetricsUpdater.QueryingMetricsUpdater(SearchIndex.mockMetricsFactory());
+
+  private static final String VECTOR_FIELD =
+      FieldName.TypeField.KNN_VECTOR.getLuceneFieldName(
+          FieldPath.newRoot("field"), Optional.empty());
 
   private final IndexWriter indexWriter;
 
@@ -132,6 +138,73 @@ public class LuceneVectorSearchManagerTest {
 
     var initialScoreDocs = manager.initialSearch(searcherReference, 2).topDocs.scoreDocs;
     assertThat(Arrays.stream(initialScoreDocs).map(s -> s.doc)).containsExactly(3, 2).inOrder();
+  }
+
+  @Test
+  public void initialSearch_elapsedDeadline_throwsDeadlineExceeded() throws IOException {
+    var manager = managerNearestToFourFour();
+    var searcherReference = searcherReferenceOverFourVectors();
+    searcherReference.getIndexSearcher().setTimeout(() -> true);
+
+    assertThrows(
+        DeadlineExceededException.class, () -> manager.initialSearch(searcherReference, 2));
+  }
+
+  @Test
+  public void initialSearch_unexpiredDeadline_returnsResults() throws IOException {
+    var manager = managerNearestToFourFour();
+    var searcherReference = searcherReferenceOverFourVectors();
+    searcherReference.getIndexSearcher().setTimeout(() -> false);
+
+    var scoreDocs = manager.initialSearch(searcherReference, 2).topDocs.scoreDocs;
+
+    assertThat(Arrays.stream(scoreDocs).map(s -> s.doc)).containsExactly(3, 2).inOrder();
+  }
+
+  private static LuceneVectorSearchManager managerNearestToFourFour() {
+    int numCandidates = 3;
+    FloatVector queryVector = Vector.fromFloats(new float[] {4f, 4f}, NATIVE);
+    var query =
+        VectorQueryBuilder.builder()
+            .index("myVectorIndex")
+            .criteria(
+                ApproximateVectorQueryCriteriaBuilder.builder()
+                    .queryVector(queryVector)
+                    .path(FieldPath.newRoot("root"))
+                    .numCandidates(numCandidates)
+                    .limit(2)
+                    .build())
+            .build();
+    return new LuceneVectorSearchManager(
+        new MongotKnnFloatQuery(metrics, VECTOR_FIELD, queryVector.getFloatVector(), numCandidates),
+        query.criteria(),
+        Optional.empty(),
+        Optional.empty());
+  }
+
+  private LuceneIndexSearcherReference searcherReferenceOverFourVectors() throws IOException {
+    for (float value = 1; value <= 4; value++) {
+      Document doc = new Document();
+      doc.add(new KnnFloatVectorField(VECTOR_FIELD, new float[] {value, value}, EUCLIDEAN));
+      this.indexWriter.addDocument(doc);
+    }
+    this.indexWriter.commit();
+
+    LuceneSearcherManager searcherManager =
+        LuceneSearcherManager.create(
+            this.indexWriter,
+            new LuceneSearcherFactory(
+                VectorIndex.MOCK_VECTOR_DEFINITION,
+                false,
+                new QueryCacheProvider.DefaultQueryCacheProvider(),
+                Optional.empty(),
+                VectorIndex.mockQueryMetricsUpdater()),
+            VectorIndex.mockMetricsFactory(),
+            () -> false);
+    return LuceneIndexSearcherReference.create(
+        searcherManager,
+        SearchIndex.mockQueryMetricsUpdater(IndexDefinition.Type.VECTOR_SEARCH),
+        FeatureFlags.getDefault());
   }
 
   @Test

@@ -38,6 +38,13 @@ import org.apache.lucene.util.FixedBitSet;
 import org.apache.lucene.util.SparseFixedBitSet;
 
 public class ProfilingIndexSearcher extends LuceneIndexSearcher {
+
+  /**
+   * The timeout is checked once for every 256 collected documents. Checking after each document
+   * would read the clock that often, and this bounds the documents collected after the deadline.
+   */
+  private static final int TIMEOUT_CHECK_INTERVAL = 256;
+
   public final QueryProfiler queryProfiler;
   public final CollectorTimingFeatureExplainer collectorExplainer;
   private final MetadataFeatureExplainer metadataFeatureExplainer;
@@ -225,6 +232,8 @@ public class ProfilingIndexSearcher extends LuceneIndexSearcher {
       throws IOException {
 
     try (var guard = Tracing.simpleSpanGuard("searchLeaf")) {
+      // This replaces Lucene's searchLeaf, which is where Lucene enforces the timeout.
+      throwIfTimeoutElapsed();
       LeafCollector leafCollector;
       try {
         leafCollector = new ProfileLeafCollector(collector.getLeafCollector(ctx), explainTimings);
@@ -242,7 +251,9 @@ public class ProfilingIndexSearcher extends LuceneIndexSearcher {
 
         if (bulkScorer.isPresent()) {
           try {
-            // Second arg is "acceptDocs", which is null because liveDocs is empty.
+            // Second arg is "acceptDocs", which is null because liveDocs is empty. The whole range
+            // is scored in one call, because some bulk scorers (the drill sideways one) only accept
+            // Integer.MAX_VALUE as the upper bound.
             bulkScorer.get().score(leafCollector, null, minDocId, maxDocId);
           } catch (CollectionTerminatedException e) {
             // Collection terminated, continue with next leaf.
@@ -273,9 +284,13 @@ public class ProfilingIndexSearcher extends LuceneIndexSearcher {
           // These docIds are those of result documents; they were present in both the live docs
           // bitset
           // as well as the scorer iterator.
+          @Var int collected = 0;
           for (int docId = docIdSetIterator.nextDoc();
               docId < DocIdSetIterator.NO_MORE_DOCS;
               docId = docIdSetIterator.nextDoc()) {
+            if (++collected % TIMEOUT_CHECK_INTERVAL == 0) {
+              throwIfTimeoutElapsed();
+            }
             leafCollector.collect(docId);
           }
 
