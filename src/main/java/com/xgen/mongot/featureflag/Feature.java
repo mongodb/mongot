@@ -87,6 +87,9 @@ public enum Feature {
   FCIS_CONSISTENT_SNAPSHOTS_LEADERSHIP("fcisConsistentSnapshotsLeadership", State.DISABLED),
   FCIS_CONSISTENT_SNAPSHOTS_DOWNLOAD("fcisConsistentSnapshotsDownload", State.DISABLED),
   FCIS_INDEX_DATA_CONDITIONAL_WRITES("fcisIndexDataConditionalWrites", State.DISABLED),
+  // Enables validation of the definitionVersionId field available in the index definition against
+  // the value stored in the FCIS metadata objects in the blobstore.
+  VALIDATE_DEFINITION_VERSION_ID("validateDefinitionVersionId", State.DISABLED),
   // Enabled by default so Search Playground, which does not consult the feature flag system, can
   // serve $search facet aggregations. MMS can still disable it per group via the conf call.
   SEARCH_AGGREGATION("searchAggregation", State.ENABLED),
