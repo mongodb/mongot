@@ -49,7 +49,9 @@ public class IndexStatusPTest {
           recoveringNonTransient(),
           recoveringTransient(),
           failed(),
-          reasonMismatchAllowed());
+          reasonMismatchAllowed(),
+          unknownStatusCodeFallsBackToUnknown(),
+          unknownReasonFallsBackToUnknown());
     }
 
     @Test
@@ -129,6 +131,28 @@ public class IndexStatusPTest {
               Optional.empty(),
               Optional.empty(),
               Optional.of(IndexStatusP.Reason.INITIAL_SYNC_REPLICATION_FAILED)));
+    }
+
+    private static BsonDeserializationTestSuite.ValidSpec<IndexStatusP>
+        unknownStatusCodeFallsBackToUnknown() {
+      return BsonDeserializationTestSuite.TestSpec.valid(
+          "unknown status code falls back",
+          status(
+              IndexStatusP.StatusCode.UNKNOWN,
+              Optional.empty(),
+              Optional.empty(),
+              Optional.empty()));
+    }
+
+    private static BsonDeserializationTestSuite.ValidSpec<IndexStatusP>
+        unknownReasonFallsBackToUnknown() {
+      return BsonDeserializationTestSuite.TestSpec.valid(
+          "unknown reason falls back",
+          status(
+              IndexStatusP.StatusCode.FAILED,
+              Optional.empty(),
+              Optional.empty(),
+              Optional.of(IndexStatusP.Reason.UNKNOWN)));
     }
   }
 

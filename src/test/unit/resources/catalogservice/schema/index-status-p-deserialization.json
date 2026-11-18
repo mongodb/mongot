@@ -60,21 +60,32 @@
         "statusCode": "UNKNOWN",
         "reason": "INITIAL_SYNC_REPLICATION_FAILED"
       }
-    }
-  ],
-  "invalid": [
+    },
     {
-      "description": "status code does not exist",
+      "description": "unknown status code falls back",
       "value": {
         "statusCode": "FOOBAR"
       }
     },
     {
-      "description": "Reason does not exist",
+      "description": "unknown reason falls back",
       "value": {
         "statusCode": "FAILED",
         "reason": "FOOBAR"
       }
+    }
+  ],
+  "invalid": [
+    {
+      "description": "status code does not exist",
+      "value": {}
+    },
+    {
+      "description": "status code wrong type",
+      "value": {
+        "statusCode": 123
+      },
+      "errorMessageContains": "must be a string"
     }
   ]
 }

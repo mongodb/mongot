@@ -289,5 +289,16 @@
     }
   ],
   "invalid": [
+    {
+      "description": "unknown index type",
+      "value": {
+        "_id": {
+          "serverId": "695301d3bb11192ef11c42f6",
+          "indexId": "695301d3bb11192ef11c42f7"
+        },
+        "type": "HYBRID"
+      },
+      "errorMessageContains": "must be one of"
+    }
   ]
 }

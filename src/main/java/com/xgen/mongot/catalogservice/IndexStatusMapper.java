@@ -2,6 +2,7 @@ package com.xgen.mongot.catalogservice;
 
 import com.xgen.mongot.catalogservice.schema.IndexStatusP;
 import com.xgen.mongot.index.status.IndexStatus;
+import java.util.Optional;
 
 /**
  * Converts between the in-memory {@link IndexStatus} model and its persisted schema representation
@@ -9,7 +10,8 @@ import com.xgen.mongot.index.status.IndexStatus;
  * between the persisted record and the internal model.
  *
  * <p>{@link IndexStatusP} mirrors {@link IndexStatus.StatusCode} and {@link IndexStatus.Reason}
- * with its own enums; the conversions here are exact 1:1 mappings between the two value sets.
+ * with its own enums. The shared values convert exactly; {@link IndexStatusP.Reason#UNKNOWN} has no
+ * internal counterpart and maps to an empty {@link Optional}.
  */
 public class IndexStatusMapper {
 
@@ -24,7 +26,7 @@ public class IndexStatusMapper {
         status.getReason().map(IndexStatusMapper::toPersisted));
   }
 
-  public static IndexStatusP.StatusCode toPersisted(IndexStatus.StatusCode statusCode) {
+  private static IndexStatusP.StatusCode toPersisted(IndexStatus.StatusCode statusCode) {
     return switch (statusCode) {
       case UNKNOWN -> IndexStatusP.StatusCode.UNKNOWN;
       case DOES_NOT_EXIST -> IndexStatusP.StatusCode.DOES_NOT_EXIST;
@@ -38,7 +40,7 @@ public class IndexStatusMapper {
     };
   }
 
-  public static IndexStatusP.Reason toPersisted(IndexStatus.Reason reason) {
+  private static IndexStatusP.Reason toPersisted(IndexStatus.Reason reason) {
     return switch (reason) {
       case INITIALIZATION_FAILED -> IndexStatusP.Reason.INITIALIZATION_FAILED;
       case INITIAL_SYNC_REPLICATION_FAILED -> IndexStatusP.Reason.INITIAL_SYNC_REPLICATION_FAILED;
@@ -65,22 +67,6 @@ public class IndexStatusMapper {
       case RECOVERING_NON_TRANSIENT -> IndexStatus.StatusCode.RECOVERING_NON_TRANSIENT;
       case STEADY -> IndexStatus.StatusCode.STEADY;
       case FAILED -> IndexStatus.StatusCode.FAILED;
-    };
-  }
-
-  public static IndexStatus.Reason fromPersisted(IndexStatusP.Reason reason) {
-    return switch (reason) {
-      case INITIALIZATION_FAILED -> IndexStatus.Reason.INITIALIZATION_FAILED;
-      case INITIAL_SYNC_REPLICATION_FAILED -> IndexStatus.Reason.INITIAL_SYNC_REPLICATION_FAILED;
-      case STEADY_STATE_REPLICATION_FAILED -> IndexStatus.Reason.STEADY_STATE_REPLICATION_FAILED;
-      case USER_ERROR -> IndexStatus.Reason.USER_ERROR;
-      case EXCEED_MAX_LIMIT -> IndexStatus.Reason.EXCEED_MAX_LIMIT;
-      case COLLECTION_NOT_FOUND -> IndexStatus.Reason.COLLECTION_NOT_FOUND;
-      case INDEX_DROPPED -> IndexStatus.Reason.INDEX_DROPPED;
-      case AUTO_EMBEDDING_RESOLUTION_FAILED -> IndexStatus.Reason.AUTO_EMBEDDING_RESOLUTION_FAILED;
-      case AUTO_EMBEDDING_RESOLUTION_RETRY -> IndexStatus.Reason.AUTO_EMBEDDING_RESOLUTION_RETRY;
-      case INITIAL_SYNC_REPLICATION_FAILED_RETRY ->
-          IndexStatus.Reason.INITIAL_SYNC_REPLICATION_FAILED_RETRY;
     };
   }
 }

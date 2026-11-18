@@ -2,6 +2,8 @@ package com.xgen.mongot.catalogservice.schema;
 
 import static com.xgen.testing.BsonDeserializationTestSuite.fromRootDocument;
 import static com.xgen.testing.BsonSerializationTestSuite.fromEncodable;
+import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertTrue;
 
 import com.xgen.mongot.index.definition.IndexDefinition;
 import com.xgen.mongot.index.status.SynonymStatus;
@@ -15,6 +17,7 @@ import java.util.Arrays;
 import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
+import org.bson.BsonDocument;
 import org.bson.types.ObjectId;
 import org.junit.Test;
 import org.junit.runner.RunWith;
@@ -25,7 +28,8 @@ import org.junit.runners.Suite;
 @Suite.SuiteClasses(
     value = {
       IndexStatsEntryTest.DeserializationTest.class,
-      IndexStatsEntryTest.SerializationTest.class
+      IndexStatsEntryTest.SerializationTest.class,
+      IndexStatsEntryTest.CompatibilityTest.class
     })
 public class IndexStatsEntryTest {
   private static final String RESOURCE_PATH = "src/test/unit/resources/catalogservice/schema";
@@ -266,6 +270,87 @@ public class IndexStatsEntryTest {
               IndexDefinition.Type.VECTOR_SEARCH,
               Optional.empty(),
               Optional.empty()));
+    }
+  }
+
+  /**
+   * Proves the whole row survives an enum value written by a newer mongot: before the fallback the
+   * unknown value failed the parse and {@code DefaultIndexStats.list} dropped the row.
+   */
+  public static class CompatibilityTest {
+
+    private static final ObjectId SERVER_ID = new ObjectId("695301d3bb11192ef11c42f6");
+    private static final ObjectId INDEX_ID = new ObjectId("695301d3bb11192ef11c42f7");
+
+    @Test
+    public void unknownStatusCode_fallsBackToUnknown_mainIndexSurvives() throws Exception {
+      BsonDocument stored =
+          BsonDocument.parse(
+              """
+              {
+                "_id": {
+                  "serverId": {"$oid": "695301d3bb11192ef11c42f6"},
+                  "indexId": {"$oid": "695301d3bb11192ef11c42f7"}
+                },
+                "type": "SEARCH",
+                "mainIndex": {
+                  "status": {"statusCode": "FOOBAR"},
+                  "definition": {
+                    "indexID": "695301d3bb11192ef11c42f7",
+                    "name": "index",
+                    "database": "database",
+                    "lastObservedCollectionName": "collection",
+                    "collectionUUID": "eb6c40ca-f25e-47e8-b48c-02a05b64a5aa",
+                    "indexFeatureVersion": 0,
+                    "numPartitions": 1,
+                    "mappings": {"dynamic": true, "fields": {}}
+                  }
+                }
+              }
+              """);
+
+      IndexStatsEntry entry = IndexStatsEntry.fromBsonDocument(stored);
+
+      assertEquals(new IndexStatsEntry.IndexStatsKey(SERVER_ID, INDEX_ID), entry.key());
+      assertTrue(entry.mainIndex().isPresent());
+      assertEquals(IndexStatusP.StatusCode.UNKNOWN, entry.mainIndex().get().status().statusCode());
+      assertEquals("index", entry.mainIndex().get().definition().getString("name").getValue());
+    }
+
+    @Test
+    public void unknownReason_fallsBackToUnknown_mainIndexSurvives() throws Exception {
+      BsonDocument stored =
+          BsonDocument.parse(
+              """
+              {
+                "_id": {
+                  "serverId": {"$oid": "695301d3bb11192ef11c42f6"},
+                  "indexId": {"$oid": "695301d3bb11192ef11c42f7"}
+                },
+                "type": "SEARCH",
+                "mainIndex": {
+                  "status": {"statusCode": "FAILED", "reason": "FOOBAR"},
+                  "definition": {
+                    "indexID": "695301d3bb11192ef11c42f7",
+                    "name": "index",
+                    "database": "database",
+                    "lastObservedCollectionName": "collection",
+                    "collectionUUID": "eb6c40ca-f25e-47e8-b48c-02a05b64a5aa",
+                    "indexFeatureVersion": 0,
+                    "numPartitions": 1,
+                    "mappings": {"dynamic": true, "fields": {}}
+                  }
+                }
+              }
+              """);
+
+      IndexStatsEntry entry = IndexStatsEntry.fromBsonDocument(stored);
+
+      assertTrue(entry.mainIndex().isPresent());
+      assertEquals(IndexStatusP.StatusCode.FAILED, entry.mainIndex().get().status().statusCode());
+      assertEquals(
+          Optional.of(IndexStatusP.Reason.UNKNOWN), entry.mainIndex().get().status().reason());
+      assertEquals("index", entry.mainIndex().get().definition().getString("name").getValue());
     }
   }
 

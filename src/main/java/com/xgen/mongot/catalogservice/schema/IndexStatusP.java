@@ -18,10 +18,6 @@ import org.bson.BsonTimestamp;
  * validation. Use {@link com.xgen.mongot.catalogservice.IndexStatusMapper} to convert to/from the
  * internal {@code IndexStatus} model.
  *
- * <p>{@link StatusCode} and {@link Reason} mirror the internal enums so the persisted schema owns
- * its own value set independently of the in-memory model. The mirrors are kept 1:1 with the
- * internal enums; the mapper converts between them exactly.
- *
  * <p>All four fields are persisted (including {@code optime} and {@code reason}) so a customer
  * inspecting the metadata collection directly sees the full status, even though the read path
  * currently only consumes {@code statusCode} and {@code message}.
@@ -55,6 +51,7 @@ public record IndexStatusP(
 
   /** Persisted mirror of the internal {@code IndexStatus.Reason} enum. */
   public enum Reason {
+    UNKNOWN,
     INITIALIZATION_FAILED,
     INITIAL_SYNC_REPLICATION_FAILED,
     STEADY_STATE_REPLICATION_FAILED,
@@ -69,7 +66,11 @@ public record IndexStatusP(
 
   static class Fields {
     static final Field.Required<StatusCode> STATUS_CODE =
-        Field.builder("statusCode").enumField(StatusCode.class).asUpperUnderscore().required();
+        Field.builder("statusCode")
+            .enumField(StatusCode.class)
+            .withFallback(StatusCode.UNKNOWN)
+            .asUpperUnderscore()
+            .required();
 
     static final Field.Optional<String> MESSAGE =
         Field.builder("message").stringField().optional().noDefault();
@@ -78,7 +79,12 @@ public record IndexStatusP(
         Field.builder("optime").bsonTimestampField().optional().noDefault();
 
     static final Field.Optional<Reason> REASON =
-        Field.builder("reason").enumField(Reason.class).asUpperUnderscore().optional().noDefault();
+        Field.builder("reason")
+            .enumField(Reason.class)
+            .withFallback(Reason.UNKNOWN)
+            .asUpperUnderscore()
+            .optional()
+            .noDefault();
   }
 
   @Override
