@@ -321,10 +321,10 @@ public class DefaultConfigManager implements ConfigManager {
   }
 
   /**
-   * Reads the config journal, crashing under {@link
-   * Crash.CrashCategory#CONFIG_JOURNAL_INITIALIZE_FAILURE} if it cannot be read. Shared by the
-   * community/on-prem and Atlas initialize entry points so a journal this binary cannot read is
-   * categorized the same way on both, rather than one path reporting it as {@code OTHER}.
+   * Shared by the community/on-prem and Atlas initialize entry points. No category is assigned
+   * here: the journal read is categorized in {@link #initializeFromExistingJournal}, and any later
+   * failure (e.g. an {@link IOException} writing the journal on a full disk) is left uncategorized
+   * so Crash infers its cause.
    */
   protected static void initializeFromExistingJournalOrCrash(
       ConfigState configState,
@@ -333,7 +333,6 @@ public class DefaultConfigManager implements ConfigManager {
       MeterRegistry meterRegistry,
       QuarantinePolicy quarantinePolicy) {
     Crash.because("failed to initialize from config journal")
-        .withCrashCategory(Crash.CrashCategory.CONFIG_JOURNAL_INITIALIZE_FAILURE)
         .ifThrows(
             () ->
                 initializeFromExistingJournal(
@@ -351,14 +350,16 @@ public class DefaultConfigManager implements ConfigManager {
       Optional<Set<ObjectId>> desiredIndexIds,
       MeterRegistry meterRegistry,
       QuarantinePolicy quarantinePolicy)
-      throws IOException,
-          BsonParseException,
-          Invariants.InvariantException,
-          InvalidAnalyzerDefinitionException {
+      throws IOException, Invariants.InvariantException, InvalidAnalyzerDefinitionException {
     LOG.info("Initializing");
 
+    // Only the read is categorized: failures after it (e.g. an IOException writing the journal
+    // back out on a full disk) are left to Crash's inference (e.g. DISK_FULL).
     Optional<ConfigJournalV1> optionalConfigJournal =
-        ConfigJournalV1.fromFileIfExists(configJournalPath, quarantinePolicy);
+        Crash.because("failed to read config journal")
+            .withCrashCategory(Crash.CrashCategory.CONFIG_JOURNAL_INITIALIZE_FAILURE)
+            .ifThrowsExceptionOrError(
+                () -> ConfigJournalV1.fromFileIfExists(configJournalPath, quarantinePolicy));
 
     // If no journal had been written before, there's nothing to initialize.
     if (optionalConfigJournal.isEmpty()) {

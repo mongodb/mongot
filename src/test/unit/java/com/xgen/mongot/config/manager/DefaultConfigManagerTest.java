@@ -27,6 +27,9 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.xgen.mongot.config.backup.ConfigJournalV1;
 import com.xgen.mongot.config.backup.JournalEntryIdentity;
 import com.xgen.mongot.config.backup.QuarantinePolicy;
@@ -71,7 +74,6 @@ import com.xgen.mongot.util.FieldPath;
 import com.xgen.mongot.util.FileUtils;
 import com.xgen.mongot.util.FutureUtils;
 import com.xgen.mongot.util.bson.JsonCodec;
-import com.xgen.mongot.util.bson.parser.BsonParseException;
 import com.xgen.mongot.util.mongodb.ConnectionStringUtil;
 import com.xgen.mongot.util.mongodb.SyncSourceConfig;
 import com.xgen.testing.mongot.config.backup.ConfigJournalV1Builder;
@@ -89,6 +91,7 @@ import com.xgen.testing.mongot.mock.index.VectorIndex;
 import com.xgen.testing.mongot.mock.index.query.Query;
 import io.micrometer.core.instrument.Tags;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
+import java.nio.file.FileSystemException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
@@ -113,10 +116,15 @@ import org.bson.json.JsonObject;
 import org.bson.types.ObjectId;
 import org.junit.Assert;
 import org.junit.Test;
+import org.junit.function.ThrowingRunnable;
 import org.mockito.InOrder;
 import org.mockito.Mockito;
+import org.slf4j.LoggerFactory;
 
 public class DefaultConfigManagerTest {
+
+  private static final Logger CRASH_LOGGER = (Logger) LoggerFactory.getLogger(Crash.class);
+
   /**
    * The journal is read fail-fast until quarantineUnparseableIndex is turned on, so that enabling
    * the flag is the only thing that changes startup behaviour for a malformed definition.
@@ -148,20 +156,51 @@ public class DefaultConfigManagerTest {
     mocks.assertNoIndexActivity();
   }
 
+  /** The journal is read fail-fast, so an unparseable entry crashes under the journal category. */
   @Test
-  public void initializeFromExistingJournal_failFast_unparseableEntryFailsInit() throws Exception {
+  public void initializeFromExistingJournal_failFast_unparseableEntryCrashes() throws Exception {
     ConfigStateMocks mocks = ConfigStateMocks.create();
     writeJournalWithUnparseableLiveIndex(mocks.configJournalPath);
 
-    Assert.assertThrows(
-        BsonParseException.class,
-        () ->
-            DefaultConfigManager.initializeFromExistingJournal(
-                mocks.configState,
-                mocks.configJournalPath,
-                Optional.empty(),
-                new SimpleMeterRegistry(),
-                QuarantinePolicy.FAIL_FAST));
+    String crashCategory =
+        crashCategoryOf(
+            () ->
+                DefaultConfigManager.initializeFromExistingJournal(
+                    mocks.configState,
+                    mocks.configJournalPath,
+                    Optional.empty(),
+                    new SimpleMeterRegistry(),
+                    QuarantinePolicy.FAIL_FAST));
+
+    assertEquals(Crash.CrashCategory.CONFIG_JOURNAL_INITIALIZE_FAILURE.toString(), crashCategory);
+  }
+
+  /** A full disk writing the journal back out must infer DISK_FULL, not the journal category. */
+  @Test
+  public void initialize_diskFullWritingJournal_crashesAsDiskFull() throws Exception {
+    ConfigStateMocks mocks = ConfigStateMocks.create();
+    FileUtils.atomicallyReplace(
+        mocks.configJournalPath,
+        JsonCodec.toJson(ConfigJournalV1Builder.builder().build().toBson()));
+    Mockito.doThrow(
+            new FileSystemException(
+                mocks.configJournalPath.resolveSibling("configJournal.json.tmp").toString(),
+                null,
+                "No space left on device"))
+        .when(mocks.journalWriter)
+        .persist(any());
+
+    String crashCategory =
+        crashCategoryOf(
+            () ->
+                DefaultConfigManager.initializeFromExistingJournalOrCrash(
+                    mocks.configState,
+                    mocks.configJournalPath,
+                    Optional.empty(),
+                    new SimpleMeterRegistry(),
+                    QuarantinePolicy.FAIL_FAST));
+
+    assertEquals(Crash.CrashCategory.DISK_FULL.toString(), crashCategory);
   }
 
   /**
@@ -220,6 +259,39 @@ public class DefaultConfigManagerTest {
     private HaltError() {
       super("halt");
     }
+  }
+
+  /**
+   * Runs {@code action} under a halt handler and returns the crash category it reports. Uses a log
+   * appender because {@link Crash#setCrashLogPath} can only be set once per JVM.
+   */
+  @Crash.TestOnlyHaltHandler
+  private static String crashCategoryOf(ThrowingRunnable action) {
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    CRASH_LOGGER.addAppender(appender);
+    Crash.setHaltHandlerForTesting(
+        code -> {
+          throw new HaltError();
+        });
+    try {
+      Assert.assertThrows(HaltError.class, action);
+    } finally {
+      Crash.clearHaltHandlerForTesting();
+      CRASH_LOGGER.detachAppender(appender);
+    }
+
+    String crashLog =
+        appender.list.stream()
+            .flatMap(event -> event.getKeyValuePairs().stream())
+            .filter(keyValue -> keyValue.key.equals("crashLog"))
+            .map(keyValue -> (String) keyValue.value)
+            .findFirst()
+            .orElseThrow();
+    return new JsonObject(crashLog.split("\n")[0])
+        .toBsonDocument()
+        .getString("crashCategory")
+        .getValue();
   }
 
   /**
