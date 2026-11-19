@@ -6,6 +6,7 @@ import com.xgen.mongot.index.version.IndexFormatVersion;
 import com.xgen.mongot.util.FieldPath;
 import java.util.Objects;
 import java.util.Optional;
+import java.util.stream.Stream;
 
 public class VectorFieldDefinitionResolver implements FieldDefinitionResolver {
 
@@ -18,10 +19,17 @@ public class VectorFieldDefinitionResolver implements FieldDefinitionResolver {
     this.indexCapabilities = definition.getIndexCapabilities(indexFormatVersion);
   }
 
+  /**
+   * The indexNamespace path counts as used: a change to the namespace value moves the document
+   * between namespaces and must be replicated like a change to an indexed field.
+   */
   @Override
   public boolean isUsed(FieldPath path) {
-    return this.definition.getFields().stream()
-        .map(VectorIndexFieldDefinition::getPath)
+    Stream<FieldPath> fieldPaths =
+        this.definition.getFields().stream().map(VectorIndexFieldDefinition::getPath);
+    Stream<FieldPath> namespacePath =
+        this.definition.getIndexNamespace().map(IndexNamespaceDefinition::path).stream();
+    return Stream.concat(fieldPaths, namespacePath)
         .anyMatch(configuredPath -> configuredPath.getPathHierarchy().contains(path));
   }
 

@@ -86,6 +86,45 @@ public class ChangeStreamsTest {
     }
 
     @Test
+    public void vectorIndexNamespace_updatedNamespaceValue_applies() {
+      IndexDefinition definition = createVectorIndexNamespaceDefinition("tenantId");
+      var description =
+          new UpdateDescription(
+              Collections.emptyList(), new BsonDocument("tenantId", new BsonString("brightline")));
+
+      assertAppliesToDefinition(description, definition);
+    }
+
+    @Test
+    public void vectorIndexNamespace_removedNamespaceValue_applies() {
+      IndexDefinition definition = createVectorIndexNamespaceDefinition("tenantId");
+      var description = new UpdateDescription(List.of("tenantId"), new BsonDocument());
+
+      assertAppliesToDefinition(description, definition);
+    }
+
+    @Test
+    public void vectorIndexNamespace_nestedNamespacePath_ancestorUpdateApplies() {
+      IndexDefinition definition = createVectorIndexNamespaceDefinition("meta.tenantId");
+      var description =
+          new UpdateDescription(
+              Collections.emptyList(),
+              new BsonDocument("meta", new BsonDocument("tenantId", new BsonString("acme"))));
+
+      assertAppliesToDefinition(description, definition);
+    }
+
+    @Test
+    public void vectorIndexNamespace_unrelatedUpdate_doesNotApply() {
+      IndexDefinition definition = createVectorIndexNamespaceDefinition("tenantId");
+      var description =
+          new UpdateDescription(
+              Collections.emptyList(), new BsonDocument("title", new BsonString("new title")));
+
+      assertDoesNotApplyToDefinition(description, definition);
+    }
+
+    @Test
     public void searchAutoEmbedPath_staticExactUpdate_applies() {
       SearchIndexDefinition definition =
           createSearchAutoEmbedDefinition(false, FieldPath.parse("content.body"));
@@ -627,6 +666,15 @@ public class ChangeStreamsTest {
       }
 
       return SearchIndexDefinitionBuilder.builder().defaultMetadata().mappings(mappings).build();
+    }
+
+    /** A vectorlite definition: one vector field, one filter field, partitioned by {@code path}. */
+    private static IndexDefinition createVectorIndexNamespaceDefinition(String path) {
+      return VectorIndexDefinitionBuilder.builder()
+          .withEuclideanVectorField("embedding", 4)
+          .withFilterPath("category")
+          .indexNamespace(path)
+          .build();
     }
 
     private static SearchIndexDefinition createDefinitionWithStoredSource(

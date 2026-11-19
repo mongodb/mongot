@@ -53,6 +53,35 @@ public class VectorFieldDefinitionResolverTest {
   }
 
   @Test
+  public void testIsUsed_indexNamespacePath() {
+    var definition =
+        VectorIndexDefinitionBuilder.builder()
+            .indexId(new ObjectId())
+            .name("test")
+            .database("db")
+            .lastObservedCollectionName("col")
+            .collectionUuid(UUID.randomUUID())
+            .numPartitions(1)
+            .withEuclideanVectorField("embedding", 4)
+            .withFilterPath("category")
+            .indexNamespace("meta.tenantId")
+            .build();
+
+    var resolver = new VectorFieldDefinitionResolver(definition, IndexFormatVersion.CURRENT);
+
+    // The indexNamespace path and its ancestors are used: a change there re-homes the document.
+    Assert.assertTrue(resolver.isUsed(FieldPath.parse("meta")));
+    Assert.assertTrue(resolver.isUsed(FieldPath.parse("meta.tenantId")));
+
+    Assert.assertTrue(resolver.isUsed(FieldPath.parse("embedding")));
+    Assert.assertTrue(resolver.isUsed(FieldPath.parse("category")));
+
+    Assert.assertFalse(resolver.isUsed(FieldPath.parse("meta.other")));
+    Assert.assertFalse(resolver.isUsed(FieldPath.parse("meta.tenantId.x")));
+    Assert.assertFalse(resolver.isUsed(FieldPath.parse("tenantId")));
+  }
+
+  @Test
   public void testIsIndexed() {
     var definition =
         VectorIndexDefinitionBuilder.builder()
