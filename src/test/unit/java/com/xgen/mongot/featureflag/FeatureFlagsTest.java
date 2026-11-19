@@ -238,6 +238,7 @@ public class FeatureFlagsTest {
       assertTrue(flags.isEnabled(Feature.CACHE_WARMER));
       assertTrue(flags.isEnabled(Feature.CONCURRENT_INDEX_PARTITION_SEARCH));
       assertTrue(flags.isEnabled(Feature.CANCEL_MERGE));
+      assertTrue(flags.isEnabled(Feature.QUARANTINE_UNPARSEABLE_INDEX));
       assertTrue(flags.isEnabled(Feature.OVERLOAD_RETRY_SIGNAL));
 
       // Enabled-by-default features remain enabled
@@ -265,6 +266,7 @@ public class FeatureFlagsTest {
       assertTrue(flags.isEnabled(Feature.CACHE_WARMER));
       assertTrue(flags.isEnabled(Feature.CONCURRENT_INDEX_PARTITION_SEARCH));
       assertTrue(flags.isEnabled(Feature.CANCEL_MERGE));
+      assertTrue(flags.isEnabled(Feature.QUARANTINE_UNPARSEABLE_INDEX));
       assertTrue(flags.isEnabled(Feature.OVERLOAD_RETRY_SIGNAL));
 
       // Enabled-by-default features remain enabled

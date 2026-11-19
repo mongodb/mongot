@@ -303,6 +303,7 @@ public class FeatureFlags implements DocumentEncodable {
         .enable(Feature.CACHE_WARMER)
         .enable(Feature.CONCURRENT_INDEX_PARTITION_SEARCH)
         .enable(Feature.CANCEL_MERGE)
+        .enable(Feature.QUARANTINE_UNPARSEABLE_INDEX)
         .enable(Feature.OVERLOAD_RETRY_SIGNAL)
         .build();
   }
@@ -327,6 +328,7 @@ public class FeatureFlags implements DocumentEncodable {
         .enable(Feature.CONCURRENT_INDEX_PARTITION_SEARCH)
         .enable(Feature.CANCEL_MERGE)
         .enable(Feature.OIDC_AUTH)
+        .enable(Feature.QUARANTINE_UNPARSEABLE_INDEX)
         .enable(Feature.OVERLOAD_RETRY_SIGNAL)
         .build();
   }
