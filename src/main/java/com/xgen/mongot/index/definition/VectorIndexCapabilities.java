@@ -64,6 +64,13 @@ public final class VectorIndexCapabilities implements IndexCapabilities {
   }
 
   @Override
+  public boolean hasDoubleV2OnEveryDocument() {
+    // Before CLOUDP-471732, doubles were written to int64V2 (lossy cast) and not to doubleV2. Only
+    // indexes created at feature version >= 5 are guaranteed to postdate that change.
+    return this.effectiveVersion >= 5;
+  }
+
+  @Override
   public boolean shouldNormalizeCosineVectors() {
     return this.effectiveVersion >= 5;
   }

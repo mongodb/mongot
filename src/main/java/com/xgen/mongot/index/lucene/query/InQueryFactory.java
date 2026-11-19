@@ -163,6 +163,8 @@ class InQueryFactory {
             .toArray();
     Optional<FieldPath> embeddedRoot = singleQueryContext.getEmbeddedRoot();
 
+    // TODO(CLOUDP-473617): if this reads NUMBER_DOUBLE_V2, gate it on
+    // IndexCapabilities#hasDoubleV2OnEveryDocument(), as NumericRangeQueryFactory does.
     List<Query> queries =
         paths.stream()
             .flatMap(

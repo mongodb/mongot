@@ -78,6 +78,13 @@ public class SearchIndexCapabilities implements IndexCapabilities {
   }
 
   @Override
+  public boolean hasDoubleV2OnEveryDocument() {
+    // Search indexes have written doubleV2 on every document since IFV 4 introduced the V2
+    // fields, so the double guarantee carries the same version gate.
+    return this.effectiveVersion >= 4;
+  }
+
+  @Override
   public boolean shouldNormalizeCosineVectors() {
     return this.effectiveVersion >= 5;
   }

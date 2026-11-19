@@ -131,6 +131,7 @@ public class NumericRangeQueryFactory {
                       this.dynamicFeatureFlagRegistry.evaluateClusterInvariant(
                           DynamicFeatureFlags.NUMERIC_V2_SEMANTICS);
                   if (this.indexCapabilities.supportsEmbeddedNumericAndDateV2()
+                      && this.indexCapabilities.hasDoubleV2OnEveryDocument()
                       && numericV2Enabled) {
                     var v2Field =
                         FieldName.TypeField.NUMBER_DOUBLE_V2.getLuceneFieldName(path, embeddedRoot);

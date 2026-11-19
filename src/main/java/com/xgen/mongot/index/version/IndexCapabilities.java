@@ -52,9 +52,18 @@ public interface IndexCapabilities {
 
   /**
    * True if this index supports TypeField.INT64_V2, TypeField.DOUBLE_V2, TypeField.DATE_V2 in
-   * embedded documents.
+   * embedded documents. Reading {@code DOUBLE_V2} additionally requires {@link
+   * #hasDoubleV2OnEveryDocument()}.
    */
   boolean supportsEmbeddedNumericAndDateV2();
+
+  /**
+   * True if every document in this index carries the {@code TypeField.DOUBLE_V2} sortable field for
+   * double-typed values. Writers emit the field unconditionally once introduced, but documents
+   * indexed by older binaries lack it, so query code must check this before preferring {@code
+   * DOUBLE_V2} over the legacy point fields.
+   */
+  boolean hasDoubleV2OnEveryDocument();
 
   /**
    * Returns true if Mongot should apply normalization for vectors at index and query time for
