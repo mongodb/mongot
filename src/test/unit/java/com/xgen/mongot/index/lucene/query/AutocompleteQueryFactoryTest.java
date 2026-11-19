@@ -10,6 +10,7 @@ import com.xgen.mongot.index.analyzer.wrapper.LuceneAnalyzer;
 import com.xgen.mongot.index.analyzer.wrapper.QueryAnalyzerWrapper;
 import com.xgen.mongot.index.definition.AutocompleteFieldDefinition;
 import com.xgen.mongot.index.definition.SearchIndexDefinition;
+import com.xgen.mongot.index.definition.StringFieldDefinition;
 import com.xgen.mongot.index.lucene.query.context.SearchQueryFactoryContext;
 import com.xgen.mongot.index.query.InvalidQueryException;
 import com.xgen.mongot.index.query.operators.AutocompleteOperator;
@@ -22,6 +23,7 @@ import com.xgen.testing.mongot.index.definition.AutocompleteFieldDefinitionBuild
 import com.xgen.testing.mongot.index.definition.DocumentFieldDefinitionBuilder;
 import com.xgen.testing.mongot.index.definition.FieldDefinitionBuilder;
 import com.xgen.testing.mongot.index.definition.SearchIndexDefinitionBuilder;
+import com.xgen.testing.mongot.index.definition.StringFieldDefinitionBuilder;
 import com.xgen.testing.mongot.index.lucene.synonym.SynonymRegistryBuilder;
 import com.xgen.testing.mongot.index.query.operators.AutocompleteOperatorBuilder;
 import com.xgen.testing.mongot.index.query.operators.FuzzyOptionBuilder;
@@ -35,6 +37,7 @@ import org.apache.lucene.search.AutomatonQuery;
 import org.apache.lucene.search.BooleanClause;
 import org.apache.lucene.search.BooleanQuery;
 import org.apache.lucene.search.MatchAllDocsQuery;
+import org.apache.lucene.search.PhraseQuery;
 import org.apache.lucene.search.Query;
 import org.apache.lucene.search.TermQuery;
 import org.apache.lucene.util.automaton.LevenshteinAutomata;
@@ -300,6 +303,63 @@ public class AutocompleteQueryFactoryTest {
   }
 
   @Test
+  public void fromCompletion_sequentialStringWithPositions_boostsWithPhrase()
+      throws InvalidQueryException {
+    var factory = queryFactoryWithStringField(StringFieldDefinition.IndexOptions.POSITIONS);
+    var operator =
+        OperatorBuilder.autocomplete()
+            .path("description")
+            .query("pizza parlor")
+            .tokenOrder(AutocompleteOperator.TokenOrder.SEQUENTIAL)
+            .build();
+
+    var expected =
+        new BooleanQuery.Builder()
+            .add(
+                new TermQuery(new Term("$type:autocomplete/description", "pizza parlor")),
+                BooleanClause.Occur.MUST)
+            .add(
+                new PhraseQuery(0, "$type:string/description", "pizza", "parlor"),
+                BooleanClause.Occur.SHOULD)
+            .setMinimumNumberShouldMatch(0)
+            .build();
+
+    test(factory, operator, expected);
+  }
+
+  @Test
+  public void fromCompletion_sequentialStringWithoutPositions_boostsWithTerms()
+      throws InvalidQueryException {
+    var factory = queryFactoryWithStringField(StringFieldDefinition.IndexOptions.FREQS);
+    var operator =
+        OperatorBuilder.autocomplete()
+            .path("description")
+            .query("pizza parlor")
+            .tokenOrder(AutocompleteOperator.TokenOrder.SEQUENTIAL)
+            .build();
+
+    var expected =
+        new BooleanQuery.Builder()
+            .add(
+                new TermQuery(new Term("$type:autocomplete/description", "pizza parlor")),
+                BooleanClause.Occur.MUST)
+            .add(
+                new BooleanQuery.Builder()
+                    .add(
+                        new TermQuery(new Term("$type:string/description", "pizza")),
+                        BooleanClause.Occur.SHOULD)
+                    .add(
+                        new TermQuery(new Term("$type:string/description", "parlor")),
+                        BooleanClause.Occur.SHOULD)
+                    .build(),
+                BooleanClause.Occur.SHOULD)
+            .setMinimumNumberShouldMatch(0)
+            .build();
+
+    test(factory, operator, expected);
+  }
+
+  @Test
   public void testExpandsFuzzyTermsDefault() throws InvalidQueryException {
     var factory = queryFactory(10, 20, true);
     var operator =
@@ -420,6 +480,34 @@ public class AutocompleteQueryFactoryTest {
                             .build())
                     .build())
             .analyzerName("lucene.keyword")
+            .build();
+    return new AutocompleteQueryFactory(
+        new SearchQueryFactoryContext(
+            AnalyzerRegistryBuilder.empty(),
+            LuceneAnalyzer.queryAnalyzer(indexDefinition, AnalyzerRegistryBuilder.empty()),
+            indexDefinition.createFieldDefinitionResolver(IndexFormatVersion.CURRENT),
+            SynonymRegistryBuilder.empty(),
+            new IndexMetricsUpdater.QueryingMetricsUpdater(SearchIndex.mockMetricsFactory()),
+            FeatureFlags.getDefault()));
+  }
+
+  private static AutocompleteQueryFactory queryFactoryWithStringField(
+      StringFieldDefinition.IndexOptions stringIndexOptions) {
+    var indexDefinition =
+        SearchIndexDefinitionBuilder.builder()
+            .defaultMetadata()
+            .mappings(
+                DocumentFieldDefinitionBuilder.builder()
+                    .field(
+                        "description",
+                        FieldDefinitionBuilder.builder()
+                            .autocomplete(AutocompleteFieldDefinitionBuilder.builder().build())
+                            .string(
+                                StringFieldDefinitionBuilder.builder()
+                                    .indexOptions(stringIndexOptions)
+                                    .build())
+                            .build())
+                    .build())
             .build();
     return new AutocompleteQueryFactory(
         new SearchQueryFactoryContext(

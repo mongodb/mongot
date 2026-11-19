@@ -8,6 +8,7 @@ import com.xgen.mongot.index.lucene.query.util.SafeQueryBuilder;
 import com.xgen.mongot.index.lucene.util.AnalyzedText;
 import com.xgen.mongot.index.path.string.StringFieldPath;
 import com.xgen.mongot.index.query.InvalidQueryException;
+import com.xgen.mongot.index.query.SearchQueryTimeMappingChecks;
 import com.xgen.mongot.index.query.operators.AutocompleteOperator;
 import com.xgen.mongot.index.query.operators.FuzzyOption;
 import com.xgen.mongot.util.FieldPath;
@@ -235,10 +236,23 @@ class AutocompleteQueryFactory {
       SingleQueryContext singleQueryContext) {
     String luceneFieldName =
         FieldName.getLuceneFieldNameForStringPath(stringPath, singleQueryContext.getEmbeddedRoot());
+    BiFunction<SafeQueryBuilder, String, Optional<Query>> anyOrderClause =
+        (queryBuilder, token) -> queryBuilder.createBooleanQuery(luceneFieldName, token);
     return switch (tokenOrder) {
-      case ANY -> (queryBuilder, token) -> queryBuilder.createBooleanQuery(luceneFieldName, token);
-      case SEQUENTIAL ->
-          (queryBuilder, token) -> queryBuilder.createPhraseQuery(luceneFieldName, token, 0);
+      case ANY -> anyOrderClause;
+      case SEQUENTIAL -> {
+        SearchQueryTimeMappingChecks mappingChecks = this.context.getQueryTimeMappingChecks();
+        Optional<FieldPath> embeddedRoot = singleQueryContext.getEmbeddedRoot();
+        // Lucene rejects phrase queries on a string field indexed without position info, so skip
+        // the phrase query if the autocomplete field is also indexed as a string but lacks position
+        // info.
+        boolean stringWithoutPositions =
+            mappingChecks.isStringFieldIndexed(stringPath, embeddedRoot)
+                && !mappingChecks.isStringFieldIndexedWithPositionInfo(stringPath, embeddedRoot);
+        yield stringWithoutPositions
+            ? anyOrderClause
+            : (queryBuilder, token) -> queryBuilder.createPhraseQuery(luceneFieldName, token, 0);
+      }
     };
   }
 }
