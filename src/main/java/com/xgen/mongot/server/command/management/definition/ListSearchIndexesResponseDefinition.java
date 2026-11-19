@@ -2,7 +2,6 @@ package com.xgen.mongot.server.command.management.definition;
 
 import static com.xgen.mongot.cursor.serialization.MongotCursorResult.EXHAUSTED_CURSOR_ID;
 
-import com.xgen.mongot.server.command.management.definition.common.UserIndexDefinition;
 import com.xgen.mongot.util.bson.parser.BsonDocumentBuilder;
 import com.xgen.mongot.util.bson.parser.BsonParseException;
 import com.xgen.mongot.util.bson.parser.DocumentEncodable;
@@ -218,7 +217,7 @@ public record ListSearchIndexesResponseDefinition(int ok, Cursor cursor)
       Optional<String> synonymMappingStatus,
       Optional<List<SynonymMappingStatusDetail>> synonymMappingStatusDetail,
       DefinitionVersion definitionVersion,
-      UserIndexDefinition definition,
+      BsonDocument definition,
       Optional<String> message)
       implements DocumentEncodable {
 
@@ -259,7 +258,7 @@ public record ListSearchIndexesResponseDefinition(int ok, Cursor cursor)
               this.synonymMappingStatusDetail.map(
                   ListSearchIndexesResponseDefinition::toDocumentList))
           .field(Fields.LATEST_DEFINITION_VERSION, this.definitionVersion.toBson())
-          .field(Fields.DEFINITION, this.definition.toBson())
+          .field(Fields.DEFINITION, this.definition)
           .field(Fields.MESSAGE, this.message)
           .build();
     }

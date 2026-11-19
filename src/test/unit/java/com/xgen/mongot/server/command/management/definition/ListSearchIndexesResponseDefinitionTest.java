@@ -128,7 +128,7 @@ public class ListSearchIndexesResponseDefinitionTest {
             Optional.of("READY"),
             Optional.of(List.of(synonymDetail)),
             defVersion,
-            searchDef,
+            searchDef.toBson(),
             Optional.of("Index is ready"));
 
     HostStatusDetail hostStatus =
@@ -205,7 +205,7 @@ public class ListSearchIndexesResponseDefinitionTest {
             Optional.empty(),
             Optional.empty(),
             defVersion,
-            vectorDef,
+            vectorDef.toBson(),
             Optional.of("Vector index is ready"));
 
     HostStatusDetail hostStatus =
@@ -310,7 +310,7 @@ public class ListSearchIndexesResponseDefinitionTest {
             Optional.of("READY"),
             Optional.of(List.of(synonymDetail1, synonymDetail2)),
             defVersion,
-            searchDef,
+            searchDef.toBson(),
             Optional.empty());
 
     HostStatusDetail hostStatus =
@@ -360,7 +360,7 @@ public class ListSearchIndexesResponseDefinitionTest {
             Optional.empty(),
             Optional.empty(),
             defVersion1,
-            vectorDef1,
+            vectorDef1.toBson(),
             Optional.empty());
 
     HostIndexStatusDetail stagedIndexDetail =
@@ -370,7 +370,7 @@ public class ListSearchIndexesResponseDefinitionTest {
             Optional.empty(),
             Optional.empty(),
             defVersion2,
-            vectorDef2,
+            vectorDef2.toBson(),
             Optional.of("Building new index version"));
 
     HostStatusDetail hostStatus =
@@ -509,7 +509,7 @@ public class ListSearchIndexesResponseDefinitionTest {
             Optional.empty(),
             Optional.empty(),
             defVersion,
-            vectorDef,
+            vectorDef.toBson(),
             Optional.empty());
 
     HostStatusDetail hostStatus1 =
@@ -555,7 +555,7 @@ public class ListSearchIndexesResponseDefinitionTest {
             Optional.empty(),
             Optional.empty(),
             defVersion,
-            searchDef,
+            searchDef.toBson(),
             Optional.of("Index is being built"));
 
     HostStatusDetail hostStatus =
@@ -598,7 +598,7 @@ public class ListSearchIndexesResponseDefinitionTest {
             Optional.empty(),
             Optional.empty(),
             defVersion,
-            vectorDef,
+            vectorDef.toBson(),
             Optional.of("Building index"));
 
     HostStatusDetail hostStatus =
@@ -649,7 +649,7 @@ public class ListSearchIndexesResponseDefinitionTest {
             Optional.empty(),
             Optional.empty(),
             defVersion1,
-            searchDef1,
+            searchDef1.toBson(),
             Optional.empty());
 
     HostIndexStatusDetail stagedIndexDetail =
@@ -659,7 +659,7 @@ public class ListSearchIndexesResponseDefinitionTest {
             Optional.empty(),
             Optional.empty(),
             defVersion2,
-            searchDef2,
+            searchDef2.toBson(),
             Optional.of("Building new index version"));
 
     HostStatusDetail hostStatus =
@@ -703,7 +703,7 @@ public class ListSearchIndexesResponseDefinitionTest {
             Optional.empty(),
             Optional.empty(),
             defVersion,
-            vectorDef,
+            vectorDef.toBson(),
             Optional.of("Building new index"));
 
     HostStatusDetail hostStatus =

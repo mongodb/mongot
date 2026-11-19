@@ -18,7 +18,6 @@ import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 import java.util.Optional;
 import java.util.stream.Collectors;
 import org.bson.BsonDocument;
@@ -55,14 +54,11 @@ public class IndexEntryMapper {
       Map<String, IndexStatsEntry> indexStatsPerServer,
       Optional<Long> numDocs) {
     BsonDocument definition = entry.definitionBson();
-    Optional<Long> definitionVersion =
-        IndexDefinition.getDefinitionVersionFromBson(definition)
-            // toDefinitionVersion narrows to int.
-            .filter(version -> version >= Integer.MIN_VALUE && version <= Integer.MAX_VALUE);
+    Optional<Long> definitionVersion = IndexDefinition.getDefinitionVersionFromBson(definition);
     long latestVersion = definitionVersion.orElse(DEFAULT_INDEX_VERSION);
 
-    Map<String, IndexStatsEntry> parsableIndexStatsPerServer =
-        filterParsableDefinitions(indexStatsPerServer);
+    Map<String, IndexStatsEntry> readableIndexStatsPerServer =
+        omitUnreadableGenerations(indexStatsPerServer);
     return new ListSearchIndexesResponseDefinition.IndexEntry(
         entry.indexId(),
         entry.indexKey().indexName(),
@@ -78,39 +74,78 @@ public class IndexEntryMapper {
                             .findFirst())
                 .orElse(IndexDefinition.Type.SEARCH)),
         IndexMapper.toExternalStatus(
-            computeConsolidatedIndexStatus(parsableIndexStatsPerServer.values(), latestVersion)),
-        areAllIndexesQueryable(parsableIndexStatsPerServer.values()),
+            computeConsolidatedIndexStatus(readableIndexStatsPerServer.values(), latestVersion)),
+        areAllIndexesQueryable(readableIndexStatsPerServer.values()),
         toDefinitionVersion(
             definitionVersion, IndexDefinition.getDefinitionVersionCreatedAtFromBson(definition)),
         customerDef,
-        toHostStatusDetails(parsableIndexStatsPerServer, latestVersion),
-        computeConsolidatedSynonymStatus(parsableIndexStatsPerServer.values()),
-        computeConsolidatedSynonymStatusDetails(parsableIndexStatsPerServer.values()),
+        toHostStatusDetails(readableIndexStatsPerServer, latestVersion),
+        computeConsolidatedSynonymStatus(readableIndexStatsPerServer.values()),
+        computeConsolidatedSynonymStatusDetails(readableIndexStatsPerServer.values()),
         numDocs);
   }
 
   /**
-   * Drops hosts whose persisted definition cannot be parsed, matching the previous behavior where
-   * such a row never reached this mapper.
+   * Keeps an index stats entry in the listSearchIndexes response while any of its generations is
+   * readable, omitting unreadable generations individually. A generation is readable when its typed
+   * definition parses or a user definition was stored; a host whose present generations are all
+   * unreadable is omitted from the response.
    */
-  private static Map<String, IndexStatsEntry> filterParsableDefinitions(
+  private static Map<String, IndexStatsEntry> omitUnreadableGenerations(
       Map<String, IndexStatsEntry> indexStatsPerServer) {
-    Map<String, IndexStatsEntry> parsable = new LinkedHashMap<>();
+    Map<String, IndexStatsEntry> readable = new LinkedHashMap<>();
     indexStatsPerServer.forEach(
         (host, entry) -> {
-          try {
-            entry.mainIndex().ifPresent(detail -> parseDefinition(detail.definition()));
-            entry.stagedIndex().ifPresent(detail -> parseDefinition(detail.definition()));
-            parsable.put(host, entry);
-          } catch (UnparseableIndexDefinitionException e) {
+          boolean isMainReadable = isReadable(entry.mainIndex());
+          boolean isStageReadable = isReadable(entry.stagedIndex());
+          boolean isMainOmitted = entry.mainIndex().isPresent() && !isMainReadable;
+          boolean isStageOmitted = entry.stagedIndex().isPresent() && !isStageReadable;
+
+          if (!isMainOmitted && !isStageOmitted) {
+            readable.put(host, entry);
+            return;
+          }
+          if (!isMainReadable && !isStageReadable) {
             LOG.atWarn()
                 .addKeyValue("host", host)
                 .addKeyValue("entry", entry)
-                .setCause(e)
-                .log("Ignoring unparsed document from Index Stats Catalog");
+                .log(
+                    "Omitting host from the listSearchIndexes response: no generation is readable."
+                        + " UserDefinition was not present, and the definition could not be"
+                        + " parsed.");
+            return;
           }
+          LOG.atWarn()
+              .addKeyValue("host", host)
+              .addKeyValue("entry", entry)
+              .log(
+                  "Omitting unreadable index generation from the listSearchIndexes response."
+                      + " UserDefinition was not present, and definition could not be parsed.");
+          readable.put(
+              host,
+              new IndexStatsEntry(
+                  entry.key(),
+                  entry.type(),
+                  isMainReadable ? entry.mainIndex() : Optional.empty(),
+                  isStageReadable ? entry.stagedIndex() : Optional.empty()));
         });
-    return parsable;
+    return readable;
+  }
+
+  /** Whether the generation's typed definition parses or a user definition was stored. */
+  private static boolean isReadable(Optional<IndexStatsEntry.DetailedIndexStats> generation) {
+    return generation
+        .map(stats -> stats.userDefinition().isPresent() || parses(stats.definition()))
+        .orElse(false);
+  }
+
+  private static boolean parses(BsonDocument definition) {
+    try {
+      parseDefinition(definition);
+      return true;
+    } catch (UnparseableIndexDefinitionException e) {
+      return false;
+    }
   }
 
   /**
@@ -142,15 +177,24 @@ public class IndexEntryMapper {
     // a full (validated) IndexStatus, which this response only ever needed statusCode/message from.
     IndexStatus.StatusCode statusCode =
         IndexStatusMapper.fromPersisted(detailedIndexStats.status().statusCode());
-    IndexDefinition definition = parseDefinition(detailedIndexStats.definition());
+    // Prefer the persisted user definition, which stays readable when the typed one cannot be
+    // parsed.
+    BsonDocument definition =
+        detailedIndexStats
+            .userDefinition()
+            .orElseGet(
+                () ->
+                    IndexMapper.toExternal(parseDefinition(detailedIndexStats.definition()))
+                        .toBson());
     return new ListSearchIndexesResponseDefinition.HostIndexStatusDetail(
         IndexMapper.toExternalStatus(statusCode),
         IndexStatus.canServiceQueries(statusCode),
         computeSynonymStatus(detailedIndexStats).map(IndexMapper::toExternalSynonymStatus),
         toSynonymStatusDetails(detailedIndexStats),
         toDefinitionVersion(
-            definition.getDefinitionVersion(), definition.getDefinitionVersionCreatedAt()),
-        IndexMapper.toExternal(definition),
+            IndexDefinition.getDefinitionVersionFromBson(detailedIndexStats.definition()),
+            IndexDefinition.getDefinitionVersionCreatedAtFromBson(detailedIndexStats.definition())),
+        definition,
         detailedIndexStats.status().message());
   }
 
@@ -158,7 +202,11 @@ public class IndexEntryMapper {
   private static ListSearchIndexesResponseDefinition.DefinitionVersion toDefinitionVersion(
       Optional<Long> definitionVersion, Optional<Instant> definitionVersionCreatedAt) {
     return new ListSearchIndexesResponseDefinition.DefinitionVersion(
-        Math.toIntExact(definitionVersion.orElse(DEFAULT_INDEX_VERSION)),
+        Math.toIntExact(
+            definitionVersion
+                // Versions are ints on the wire; an out-of-range value is treated as unknown.
+                .filter(version -> version >= Integer.MIN_VALUE && version <= Integer.MAX_VALUE)
+                .orElse(DEFAULT_INDEX_VERSION)),
         definitionVersionCreatedAt.orElse(Instant.now()));
   }
 
@@ -200,29 +248,21 @@ public class IndexEntryMapper {
             .map(IndexStatusMapper::fromPersisted)
             .orElse(IndexStatus.StatusCode.DOES_NOT_EXIST);
 
-    boolean isMainIndexLatestVersion =
-        Objects.equals(
-            entry
-                .mainIndex()
-                .map(IndexStatsEntry.DetailedIndexStats::definition)
-                .map(IndexEntryMapper::parseDefinition)
-                .flatMap(IndexDefinition::getDefinitionVersion)
-                .orElse(DEFAULT_INDEX_VERSION),
-            latestVersion);
+    boolean isMainIndexLatestVersion = definitionVersion(entry.mainIndex()) == latestVersion;
     boolean isStagedIndexLatestVersion =
-        entry
-            .stagedIndex()
-            .map(
-                staged ->
-                    Objects.equals(
-                        parseDefinition(staged.definition())
-                            .getDefinitionVersion()
-                            .orElse(DEFAULT_INDEX_VERSION),
-                        latestVersion))
-            .orElse(false);
+        entry.stagedIndex().isPresent() && definitionVersion(entry.stagedIndex()) == latestVersion;
 
     return IndexMapper.calculateStatus(
         mainIndexStatus, stagedIndexStatus, isMainIndexLatestVersion, isStagedIndexLatestVersion);
+  }
+
+  /**
+   * The generation's definition version, or the default when the generation or version is absent.
+   */
+  private static long definitionVersion(Optional<IndexStatsEntry.DetailedIndexStats> generation) {
+    return generation
+        .flatMap(stats -> IndexDefinition.getDefinitionVersionFromBson(stats.definition()))
+        .orElse(DEFAULT_INDEX_VERSION);
   }
 
   /**

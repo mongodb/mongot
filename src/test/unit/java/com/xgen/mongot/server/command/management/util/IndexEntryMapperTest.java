@@ -32,6 +32,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.UUID;
 import org.bson.BsonArray;
+import org.bson.BsonBoolean;
 import org.bson.BsonDecimal128;
 import org.bson.BsonDocument;
 import org.bson.BsonDouble;
@@ -217,6 +218,278 @@ public class IndexEntryMapperTest {
     assertTrue(
         "synonymMappingStatusDetail should be present",
         result.synonymMappingStatusDetail().isPresent());
+  }
+
+  @Test
+  public void toIndexEntry_userDefinitionPresent_surfacedInsteadOfMappedDefinition() {
+    SearchIndexDefinition definition = createSearchIndexDefinition(1L, TEST_INSTANT);
+    // A stored user definition that differs from the mapped external form, as it would when
+    // written by a newer mongot whose typed definition this mongot cannot parse.
+    BsonDocument storedUserDefinition =
+        new BsonDocument("mappings", new BsonDocument("dynamic", new BsonBoolean(true)))
+            .append("fieldFromTheFuture", new BsonString("value"));
+    IndexStatsEntry entry =
+        new IndexStatsEntry(
+            new IndexStatsEntry.IndexStatsKey(TEST_SERVER_ID, TEST_INDEX_ID),
+            IndexDefinition.Type.SEARCH,
+            Optional.of(
+                new IndexStatsEntry.DetailedIndexStats(
+                    IndexStatusMapper.toPersisted(IndexStatus.failed("INIT_PARSE_FAILURE: boom")),
+                    definition.toBson(),
+                    Optional.of(storedUserDefinition),
+                    Optional.empty())),
+            Optional.empty());
+    Map<String, IndexStatsEntry> indexStats = new HashMap<>();
+    indexStats.put(TEST_HOSTNAME, entry);
+
+    ListSearchIndexesResponseDefinition.IndexEntry result =
+        IndexEntryMapper.toIndexEntry(
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
+
+    ListSearchIndexesResponseDefinition.HostIndexStatusDetail mainIndex =
+        result.hostStatusDetails().get(0).mainIndex().get();
+    assertEquals(storedUserDefinition, mainIndex.definition());
+  }
+
+  @Test
+  public void toIndexEntry_unparseableTypedDefinition_keepsHostAndSurfacesUserDefinition() {
+    // The realistic shape: a definition written by a newer mongot that this binary cannot parse,
+    // with the user definition persisted alongside it. The host must still be reported.
+    BsonDocument unparseableDefinition =
+        new BsonDocument("type", new BsonString("search"))
+            .append("definitionVersion", new BsonInt64(2L))
+            .append("fieldFromTheFuture", new BsonBoolean(true));
+    BsonDocument storedUserDefinition =
+        new BsonDocument("mappings", new BsonDocument("dynamic", new BsonBoolean(true)))
+            .append("fieldFromTheFuture", new BsonBoolean(true));
+    IndexStatsEntry entry =
+        new IndexStatsEntry(
+            new IndexStatsEntry.IndexStatsKey(TEST_SERVER_ID, TEST_INDEX_ID),
+            IndexDefinition.Type.SEARCH,
+            Optional.of(
+                new IndexStatsEntry.DetailedIndexStats(
+                    IndexStatusMapper.toPersisted(IndexStatus.failed("INIT_PARSE_FAILURE: boom")),
+                    unparseableDefinition,
+                    Optional.of(storedUserDefinition),
+                    Optional.empty())),
+            Optional.empty());
+    Map<String, IndexStatsEntry> indexStats = Map.of(TEST_HOSTNAME, entry);
+
+    ListSearchIndexesResponseDefinition.IndexEntry result =
+        IndexEntryMapper.toIndexEntry(
+            createEntryWithUnreadableDefinition(unparseableDefinition),
+            storedUserDefinition,
+            indexStats,
+            Optional.empty());
+
+    assertEquals("FAILED", result.status());
+    assertEquals(1, result.hostStatusDetails().size());
+    ListSearchIndexesResponseDefinition.HostIndexStatusDetail mainIndex =
+        result.hostStatusDetails().get(0).mainIndex().get();
+    assertEquals("FAILED", mainIndex.status());
+    assertEquals(storedUserDefinition, mainIndex.definition());
+    assertEquals(2, mainIndex.definitionVersion().version());
+    assertEquals(Optional.of("INIT_PARSE_FAILURE: boom"), mainIndex.message());
+  }
+
+  @Test
+  public void toIndexEntry_outOfRangeDefinitionVersion_comparesRawValues() {
+    // Both versions are outside int range so the response displays the unknown default for each.
+    // They differ: comparing them raw leaves the host on a different version than the catalog's,
+    // while narrowing both to 0 for the comparison would wrongly report the host as READY.
+    SearchIndexDefinition catalogDefinition =
+        createSearchIndexDefinition(Integer.MAX_VALUE + 1L, TEST_INSTANT);
+    SearchIndexDefinition hostDefinition =
+        createSearchIndexDefinition(Integer.MAX_VALUE + 2L, TEST_INSTANT);
+    Map<String, IndexStatsEntry> indexStats =
+        Map.of(
+            TEST_HOSTNAME,
+            new IndexStatsEntry(
+                new IndexStatsEntry.IndexStatsKey(TEST_SERVER_ID, TEST_INDEX_ID),
+                IndexDefinition.Type.SEARCH,
+                Optional.of(
+                    new IndexStatsEntry.DetailedIndexStats(
+                        IndexStatusMapper.toPersisted(
+                            new IndexStatus(IndexStatus.StatusCode.STEADY)),
+                        hostDefinition.toBson(),
+                        Optional.empty(),
+                        Optional.empty())),
+                Optional.empty()));
+
+    ListSearchIndexesResponseDefinition.IndexEntry result =
+        IndexEntryMapper.toIndexEntry(
+            entryFor(catalogDefinition), catalogDefinition.toBson(), indexStats, Optional.empty());
+
+    // The host serves its version, but the index is not on the catalog's latest version.
+    assertEquals("BUILDING", result.status());
+    assertEquals(0, result.latestDefinitionVersion().version());
+    ListSearchIndexesResponseDefinition.HostIndexStatusDetail mainIndex =
+        result.hostStatusDetails().get(0).mainIndex().get();
+    assertEquals("READY", mainIndex.status());
+    assertEquals(0, mainIndex.definitionVersion().version());
+  }
+
+  @Test
+  public void toIndexEntry_stagedWithoutDefinitionVersion_defaultsToZero() {
+    // A staged generation with no definitionVersion defaults to 0, which matches a latest version
+    // of 0, so the host stays READY.
+    SearchIndexDefinition definition = createSearchIndexDefinition(0L, TEST_INSTANT);
+    SearchIndexDefinition stagedDefinition =
+        createSearchIndexDefinitionWithoutOptionals(Optional.empty(), Optional.empty());
+    Map<String, IndexStatsEntry> indexStats =
+        Map.of(
+            TEST_HOSTNAME,
+            new IndexStatsEntry(
+                new IndexStatsEntry.IndexStatsKey(TEST_SERVER_ID, TEST_INDEX_ID),
+                IndexDefinition.Type.SEARCH,
+                Optional.of(
+                    new IndexStatsEntry.DetailedIndexStats(
+                        IndexStatusMapper.toPersisted(
+                            new IndexStatus(IndexStatus.StatusCode.STEADY)),
+                        definition.toBson(),
+                        Optional.empty(),
+                        Optional.empty())),
+                Optional.of(
+                    new IndexStatsEntry.DetailedIndexStats(
+                        IndexStatusMapper.toPersisted(IndexStatus.initialSync("building")),
+                        stagedDefinition.toBson(),
+                        Optional.empty(),
+                        Optional.empty()))));
+
+    ListSearchIndexesResponseDefinition.IndexEntry result =
+        IndexEntryMapper.toIndexEntry(
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
+
+    assertEquals("READY", result.status());
+  }
+
+  @Test
+  public void toIndexEntry_stagedWithoutDefinitionVersion_doesNotMatchNewerLatestVersion() {
+    // The defaulted staged version is still compared: against a latest version of 1 it does not
+    // match, so the host reads as building.
+    SearchIndexDefinition catalogDefinition = createSearchIndexDefinition(1L, TEST_INSTANT);
+    SearchIndexDefinition mainDefinition = createSearchIndexDefinition(0L, TEST_INSTANT);
+    SearchIndexDefinition stagedDefinition =
+        createSearchIndexDefinitionWithoutOptionals(Optional.empty(), Optional.empty());
+    Map<String, IndexStatsEntry> indexStats =
+        Map.of(
+            TEST_HOSTNAME,
+            new IndexStatsEntry(
+                new IndexStatsEntry.IndexStatsKey(TEST_SERVER_ID, TEST_INDEX_ID),
+                IndexDefinition.Type.SEARCH,
+                Optional.of(
+                    new IndexStatsEntry.DetailedIndexStats(
+                        IndexStatusMapper.toPersisted(
+                            new IndexStatus(IndexStatus.StatusCode.STEADY)),
+                        mainDefinition.toBson(),
+                        Optional.empty(),
+                        Optional.empty())),
+                Optional.of(
+                    new IndexStatsEntry.DetailedIndexStats(
+                        IndexStatusMapper.toPersisted(IndexStatus.initialSync("building")),
+                        stagedDefinition.toBson(),
+                        Optional.empty(),
+                        Optional.empty()))));
+
+    ListSearchIndexesResponseDefinition.IndexEntry result =
+        IndexEntryMapper.toIndexEntry(
+            entryFor(catalogDefinition), catalogDefinition.toBson(), indexStats, Optional.empty());
+
+    assertEquals("BUILDING", result.status());
+  }
+
+  @Test
+  public void toIndexEntry_stagedUnreadable_keepsReadableMainGeneration() {
+    // The staged generation has no user definition and cannot be parsed, but main is readable, so
+    // the host is still reported with its main index.
+    SearchIndexDefinition definition = createSearchIndexDefinition(1L, TEST_INSTANT);
+    BsonDocument unparseableDefinition =
+        new BsonDocument("fieldFromTheFuture", new BsonBoolean(true));
+    Map<String, IndexStatsEntry> indexStats =
+        Map.of(
+            TEST_HOSTNAME,
+            new IndexStatsEntry(
+                new IndexStatsEntry.IndexStatsKey(TEST_SERVER_ID, TEST_INDEX_ID),
+                IndexDefinition.Type.SEARCH,
+                Optional.of(
+                    new IndexStatsEntry.DetailedIndexStats(
+                        IndexStatusMapper.toPersisted(
+                            new IndexStatus(IndexStatus.StatusCode.STEADY)),
+                        definition.toBson(),
+                        Optional.empty(),
+                        Optional.empty())),
+                Optional.of(
+                    new IndexStatsEntry.DetailedIndexStats(
+                        IndexStatusMapper.toPersisted(IndexStatus.initialSync("building")),
+                        unparseableDefinition,
+                        Optional.empty(),
+                        Optional.empty()))));
+
+    ListSearchIndexesResponseDefinition.IndexEntry result =
+        IndexEntryMapper.toIndexEntry(
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
+
+    assertEquals("READY", result.status());
+    assertEquals(1, result.hostStatusDetails().size());
+    ListSearchIndexesResponseDefinition.HostStatusDetail hostDetail =
+        result.hostStatusDetails().get(0);
+    assertTrue("mainIndex should be present", hostDetail.mainIndex().isPresent());
+    assertEquals(
+        IndexMapper.toExternal(definition).toBson(), hostDetail.mainIndex().get().definition());
+    assertTrue("unreadable stagedIndex should be dropped", hostDetail.stagedIndex().isEmpty());
+  }
+
+  @Test
+  public void toIndexEntry_allGenerationsUnreadable_dropsHost() {
+    BsonDocument unparseableDefinition =
+        new BsonDocument("fieldFromTheFuture", new BsonBoolean(true));
+    Map<String, IndexStatsEntry> indexStats =
+        Map.of(
+            TEST_HOSTNAME,
+            new IndexStatsEntry(
+                new IndexStatsEntry.IndexStatsKey(TEST_SERVER_ID, TEST_INDEX_ID),
+                IndexDefinition.Type.SEARCH,
+                Optional.of(
+                    new IndexStatsEntry.DetailedIndexStats(
+                        IndexStatusMapper.toPersisted(
+                            new IndexStatus(IndexStatus.StatusCode.STEADY)),
+                        unparseableDefinition,
+                        Optional.empty(),
+                        Optional.empty())),
+                Optional.empty()));
+
+    SearchIndexDefinition definition = createSearchIndexDefinition(1L, TEST_INSTANT);
+    ListSearchIndexesResponseDefinition.IndexEntry result =
+        IndexEntryMapper.toIndexEntry(
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
+
+    assertTrue("host should be dropped", result.hostStatusDetails().isEmpty());
+  }
+
+  @Test
+  public void toIndexEntry_userDefinitionAbsent_fallsBackToMappedDefinition() {
+    SearchIndexDefinition definition = createSearchIndexDefinition(1L, TEST_INSTANT);
+    Map<String, IndexStatsEntry> indexStats = new HashMap<>();
+    IndexStatsEntry entry =
+        new IndexStatsEntry(
+            new IndexStatsEntry.IndexStatsKey(TEST_SERVER_ID, TEST_INDEX_ID),
+            IndexDefinition.Type.SEARCH,
+            Optional.of(
+                new IndexStatsEntry.DetailedIndexStats(
+                    IndexStatusMapper.toPersisted(new IndexStatus(IndexStatus.StatusCode.STEADY)),
+                    definition.toBson(),
+                    Optional.empty(),
+                    Optional.empty())),
+            Optional.empty());
+    indexStats.put(TEST_HOSTNAME, entry);
+
+    ListSearchIndexesResponseDefinition.IndexEntry result =
+        IndexEntryMapper.toIndexEntry(
+            entryFor(definition), definition.toBson(), indexStats, Optional.empty());
+
+    ListSearchIndexesResponseDefinition.HostIndexStatusDetail mainIndex =
+        result.hostStatusDetails().get(0).mainIndex().get();
+    assertEquals(IndexMapper.toExternal(definition).toBson(), mainIndex.definition());
   }
 
   @Test
