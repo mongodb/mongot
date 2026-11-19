@@ -2,8 +2,10 @@ package com.xgen.mongot.util.mongodb;
 
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
+import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 
+import java.util.Map;
 import java.util.Optional;
 import org.junit.Test;
 
@@ -158,5 +160,57 @@ public class SyncSourceConfigTest {
         .isSharded(true)
         .build()
         .validateReplicationUrisAvailable();
+  }
+
+  private static final ConnectionInfo BAD =
+      ConnectionStringUtil.toConnectionInfoUnchecked(
+          "mongodb://localhost:27017/?directConnection=true&readPreference=secondary");
+
+  @Test
+  public void validateReplicationClientUris_validUris_doesNotThrow() {
+    var config =
+        baseBuilder()
+            .mongodSingleHostReplicationUri(MONGOD)
+            .mongodUris(Optional.of(Map.of("localhost", MONGOD)))
+            .build();
+
+    config.validateReplicationClientUris();
+  }
+
+  @Test
+  public void validateReplicationClientUris_badClusterReplicationUri_throws() {
+    var config =
+        SyncSourceConfig.builder()
+            .mongodClusterReplicationUri(BAD)
+            .mongodClusterReadWriteUri(MONGOD)
+            .build();
+
+    assertThrows(IllegalArgumentException.class, config::validateReplicationClientUris);
+  }
+
+  @Test
+  public void validateReplicationClientUris_badSingleHostUri_throws() {
+    var config = baseBuilder().mongodSingleHostReplicationUri(BAD).build();
+
+    assertThrows(IllegalArgumentException.class, config::validateReplicationClientUris);
+  }
+
+  @Test
+  public void validateReplicationClientUris_badPerHostUri_throws() {
+    var config = baseBuilder().mongodUris(Optional.of(Map.of("localhost", BAD))).build();
+
+    assertThrows(IllegalArgumentException.class, config::validateReplicationClientUris);
+  }
+
+  @Test
+  public void validateReplicationClientUris_shardedBadMongosUri_throws() {
+    var config =
+        baseBuilder()
+            .isSharded(true)
+            .mongosClusterReadWriteUri(MONGOS)
+            .mongosSingleHostReplicationUri(BAD)
+            .build();
+
+    assertThrows(IllegalArgumentException.class, config::validateReplicationClientUris);
   }
 }

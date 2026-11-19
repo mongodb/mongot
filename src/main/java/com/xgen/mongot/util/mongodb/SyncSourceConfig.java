@@ -126,6 +126,28 @@ public class SyncSourceConfig {
     }
   }
 
+  /**
+   * Runs {@link MongoClientBuilder#validateConnectionString} on every URI that replication builds a
+   * replication client from: initial sync, steady state, per-host clients and, when sharded,
+   * synonyms. Lets a caller reject a bad config before tearing down replication, instead of failing
+   * while the new client is built.
+   *
+   * @throws IllegalArgumentException or IllegalStateException if any of those URIs breaks a rule
+   */
+  public void validateReplicationClientUris() {
+    this.mongodSingleHostReplicationUri.ifPresent(SyncSourceConfig::validateReplicationClientUri);
+    validateReplicationClientUri(this.mongodClusterReplicationUri);
+    this.mongodUris.ifPresent(
+        uris -> uris.values().forEach(SyncSourceConfig::validateReplicationClientUri));
+    if (this.isSharded) {
+      this.mongosSingleHostReplicationUri.ifPresent(SyncSourceConfig::validateReplicationClientUri);
+    }
+  }
+
+  private static void validateReplicationClientUri(ConnectionInfo connectionInfo) {
+    MongoClientBuilder.validateConnectionString(connectionInfo.uri());
+  }
+
   public static Builder builder() {
     return new Builder();
   }

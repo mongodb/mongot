@@ -417,7 +417,13 @@ public class MongoClientBuilder {
                 }));
   }
 
-  private boolean validateConnectionString(ConnectionString connectionString) {
+  /**
+   * Checks the rules a replication client's connection string must meet, without building a client.
+   * Returns whether the client should use single-server mode.
+   *
+   * @throws IllegalArgumentException or IllegalStateException if the string breaks a rule
+   */
+  static boolean validateConnectionString(ConnectionString connectionString) {
     boolean isDirectConnection =
         Optional.ofNullable(connectionString.isDirectConnection()).orElse(false);
     boolean isSingleHost = connectionString.getHosts().size() == 1;
