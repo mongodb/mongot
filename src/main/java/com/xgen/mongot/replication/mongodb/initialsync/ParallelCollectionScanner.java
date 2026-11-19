@@ -17,6 +17,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.Semaphore;
 import java.util.function.BooleanSupplier;
 import org.bson.BsonBinary;
 import org.bson.BsonBoolean;
@@ -71,6 +72,14 @@ class ParallelCollectionScanner {
   private final CollectionScanBatchPreprocessor batchPreprocessor;
 
   /**
+   * Shared by every scanner of this index, and absent when the scheduler already runs the index's
+   * batches one at a time. Each scheduled batch holds a permit until it finishes, so it caps how
+   * many of the index's batches are indexed at once. It is fair, so a partition cannot keep winning
+   * the permit over the others.
+   */
+  private final Optional<Semaphore> batchPermits;
+
+  /**
    * Whether this cursor's incarnation still has to be confirmed against the plan, which is so only
    * when it opens with no {@code $_startAt} for the server to confirm.
    */
@@ -88,6 +97,7 @@ class ParallelCollectionScanner {
       ParallelCollectionScanPartitionState partitionState,
       UUID initialSyncId,
       BooleanSupplier abortRequested,
+      Optional<Semaphore> batchPermits,
       MetricsFactory metricsFactory) {
     HashMap<String, Object> defaultKeyValues = new HashMap<>();
     defaultKeyValues.put("indexId", context.getIndexId());
@@ -102,6 +112,7 @@ class ParallelCollectionScanner {
     this.partitionState = partitionState;
     this.initialSyncId = initialSyncId;
     this.abortRequested = abortRequested;
+    this.batchPermits = batchPermits;
     this.incarnationUnconfirmed = getStartAt().isEmpty();
     this.batchPreprocessor = new CollectionScanBatchPreprocessor(context, metricsFactory);
   }
@@ -313,16 +324,47 @@ class ParallelCollectionScanner {
             INITIAL_SYNC_ID_FIELD, resumeToken.get(INITIAL_SYNC_ID_FIELD), this.initialSyncId));
   }
 
-  private CompletableFuture<Void> scheduleBatch(List<DocumentEvent> batch) {
+  private CompletableFuture<Void> scheduleBatch(List<DocumentEvent> batch)
+      throws InitialSyncException {
     if (batch.isEmpty()) {
       return CompletableFuture.completedFuture(null);
     }
 
     this.documentsInFlight = batch.size();
 
-    return this.context
-        .scheduleWithoutCommitUserData(batch, SchedulerQueue.Priority.INITIAL_SYNC_COLLECTION_SCAN)
-        .thenRun(() -> CollectionScanBatchMetrics.record(this.context, batch));
+    // The permit is held until the batch finishes, however it does, so a cancel or failure that
+    // completes the batch's future releases it too. A scanner that was told to stop while waiting
+    // here still schedules this batch, because returning would move its position past documents
+    // that were never indexed. After a cancel the scheduler rejects the batch, which fails the
+    // scan.
+    // The wait is about the time the batches ahead take, but the cursor stays open and the window
+    // deadline is not checked until this scanner's next loop.
+    acquireBatchPermit();
+    try {
+      return this.context
+          .scheduleParallelScanBatch(batch, SchedulerQueue.Priority.INITIAL_SYNC_COLLECTION_SCAN)
+          .whenComplete((result, throwable) -> releaseBatchPermit())
+          .thenRun(() -> CollectionScanBatchMetrics.record(this.context, batch));
+    } catch (RuntimeException e) {
+      releaseBatchPermit();
+      throw e;
+    }
+  }
+
+  private void acquireBatchPermit() throws InitialSyncException {
+    if (this.batchPermits.isEmpty()) {
+      return;
+    }
+    try {
+      this.batchPermits.get().acquire();
+    } catch (InterruptedException e) {
+      Thread.currentThread().interrupt();
+      throw InitialSyncException.createShutDown();
+    }
+  }
+
+  private void releaseBatchPermit() {
+    this.batchPermits.ifPresent(Semaphore::release);
   }
 
   private void awaitIndexing(CompletableFuture<Void> indexingFuture) throws InitialSyncException {

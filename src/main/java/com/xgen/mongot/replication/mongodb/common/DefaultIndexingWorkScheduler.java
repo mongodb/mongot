@@ -13,17 +13,32 @@ import java.util.stream.Collectors;
  */
 final class DefaultIndexingWorkScheduler extends IndexingWorkScheduler {
 
-  DefaultIndexingWorkScheduler(NamedExecutorService executor) {
-    super(executor, IndexingStrategy.DEFAULT);
+  DefaultIndexingWorkScheduler(
+      NamedExecutorService executor,
+      int expectedConcurrentScanBatchesPerIndex,
+      int concurrentInitialSyncs) {
+    super(
+        executor,
+        IndexingStrategy.DEFAULT,
+        expectedConcurrentScanBatchesPerIndex,
+        concurrentInitialSyncs);
   }
 
   /**
    * Creates and starts a new DefaultIndexingWorkScheduler.
    *
-   * @return a DefaultIndexingWorkScheduler.
+   * @param expectedConcurrentScanBatchesPerIndex above 1, batches scheduled as concurrent may run
+   *     alongside other batches of their index
+   * @param concurrentInitialSyncs the most initial syncs that may scan at once, which sizes the
+   *     scheduler's slots together with {@code expectedConcurrentScanBatchesPerIndex}
    */
-  public static DefaultIndexingWorkScheduler create(NamedExecutorService executor) {
-    DefaultIndexingWorkScheduler scheduler = new DefaultIndexingWorkScheduler(executor);
+  public static DefaultIndexingWorkScheduler create(
+      NamedExecutorService executor,
+      int expectedConcurrentScanBatchesPerIndex,
+      int concurrentInitialSyncs) {
+    DefaultIndexingWorkScheduler scheduler =
+        new DefaultIndexingWorkScheduler(
+            executor, expectedConcurrentScanBatchesPerIndex, concurrentInitialSyncs);
     scheduler.start();
     return scheduler;
   }

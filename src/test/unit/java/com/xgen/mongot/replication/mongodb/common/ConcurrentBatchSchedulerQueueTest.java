@@ -130,14 +130,14 @@ public class ConcurrentBatchSchedulerQueueTest {
   public void testCancelFailsWaitingBatchesAndWaitsForInFlightBatches() throws Exception {
     GenerationId genId = newGenerationId();
     GenerationId otherGenId = newGenerationId();
-    IndexingSchedulerBatch runningOne = addConcurrent(genId);
-    IndexingSchedulerBatch runningTwo = addConcurrent(genId);
+    ObjectId attemptId = new ObjectId();
+    IndexingSchedulerBatch runningOne = addConcurrent(genId, attemptId);
+    IndexingSchedulerBatch runningTwo = addConcurrent(genId, attemptId);
     removeNow();
     removeNow();
-    IndexingSchedulerBatch waiting = addConcurrent(genId);
+    IndexingSchedulerBatch waiting = addConcurrent(genId, attemptId);
     IndexingSchedulerBatch other = addConcurrent(otherGenId);
 
-    ObjectId attemptId = new ObjectId();
     CompletableFuture<Void> first =
         this.queue.cancel(genId, Optional.of(attemptId), new RuntimeException("1"));
     CompletableFuture<Void> second =
@@ -173,14 +173,14 @@ public class ConcurrentBatchSchedulerQueueTest {
     Assert.assertTrue(this.queue.contains(genId));
 
     CompletableFuture<Void> first =
-        this.queue.cancel(genId, Optional.empty(), new RuntimeException("1"));
+        this.queue.cancel(genId, running.attemptId, new RuntimeException("1"));
 
     // As in SchedulerQueue, a cancelled generation no longer counts, so a scheduler can shut down.
     Assert.assertTrue(this.queue.isEmpty());
     Assert.assertFalse(this.queue.contains(genId));
     // The batch is still running, so a repeated cancel waits for it too.
     CompletableFuture<Void> second =
-        this.queue.cancel(genId, Optional.empty(), new RuntimeException("2"));
+        this.queue.cancel(genId, running.attemptId, new RuntimeException("2"));
     Assert.assertFalse(first.isDone());
     Assert.assertFalse(second.isDone());
 
@@ -190,13 +190,28 @@ public class ConcurrentBatchSchedulerQueueTest {
     Assert.assertEquals(0.0, queuedBatchesGauge(), 0.0);
   }
 
+  /** Without an attempt id the cancel is generation-wide, so it covers a dispatched batch too. */
+  @Test
+  public void testCancelWithoutAttemptIdCoversARunningBatch() throws Exception {
+    GenerationId genId = newGenerationId();
+    IndexingSchedulerBatch running = addConcurrent(genId);
+    removeNow();
+    CompletableFuture<Void> cancellation =
+        this.queue.cancel(genId, Optional.empty(), new RuntimeException("1"));
+
+    Assert.assertTrue(this.queue.isEmpty());
+    Assert.assertFalse(cancellation.isDone());
+    running.future.complete(null);
+    Assert.assertTrue(cancellation.isDone());
+  }
+
   @Test
   public void testQueueIsEmptyWhenACancellationCompletesAfterAFailedBatch() throws Exception {
     GenerationId genId = newGenerationId();
     IndexingSchedulerBatch running = addConcurrent(genId);
     removeNow();
     CompletableFuture<Void> cancellation =
-        this.queue.cancel(genId, Optional.empty(), new RuntimeException("cancelled"));
+        this.queue.cancel(genId, running.attemptId, new RuntimeException("cancelled"));
     AtomicBoolean emptyWhenCancelled = new AtomicBoolean();
     cancellation.whenComplete((result, throwable) -> emptyWhenCancelled.set(this.queue.isEmpty()));
 
@@ -216,33 +231,89 @@ public class ConcurrentBatchSchedulerQueueTest {
     IndexingSchedulerBatch older = addConcurrent(genId);
     removeNow();
     CompletableFuture<Void> first =
-        this.queue.cancel(genId, Optional.empty(), new RuntimeException("1"));
+        this.queue.cancel(genId, older.attemptId, new RuntimeException("1"));
     IndexingSchedulerBatch newer = addConcurrent(genId);
 
-    CompletableFuture<Void> second;
+    AtomicReference<CompletableFuture<Void>> second = new AtomicReference<>();
+    removeWhileHandOverIsPinned(
+        () -> second.set(this.queue.cancel(genId, newer.attemptId, new RuntimeException("2"))));
+
+    older.future.complete(null);
+    Assert.assertTrue(first.isDone());
+    Assert.assertFalse(second.get().isDone());
+    newer.future.complete(null);
+    Assert.assertTrue(second.get().isDone());
+  }
+
+  /**
+   * A cancel and a new attempt's first batch can both land between a batch's dispatch and its
+   * tracking. Tracking must neither fail nor disturb the new attempt's batches.
+   */
+  @Test
+  public void testCancelAndNewBatchDuringHandOverLeaveTheNewBatchAlone() throws Exception {
+    GenerationId genId = newGenerationId();
+    IndexingSchedulerBatch older = addConcurrent(genId);
+    AtomicReference<CompletableFuture<Void>> cancellation = new AtomicReference<>();
+    AtomicReference<IndexingSchedulerBatch> newer = new AtomicReference<>();
+    removeWhileHandOverIsPinned(
+        () -> {
+          cancellation.set(this.queue.cancel(genId, older.attemptId, new RuntimeException("1")));
+          newer.set(addConcurrent(genId));
+        });
+
+    Assert.assertSame(newer.get(), removeNow());
+    Assert.assertFalse(cancellation.get().isDone());
+    older.future.complete(null);
+    Assert.assertTrue(cancellation.get().isDone());
+    Assert.assertFalse(newer.get().future.isDone());
+  }
+
+  /**
+   * A cancel can land between a batch's dispatch and its tracking, with nothing added after it. The
+   * wrapped queue must not go on treating that batch as the one in flight, or a later cancel would
+   * leave the next attempt's first batch alone.
+   */
+  @Test
+  public void testCancelDuringHandOverDoesNotLeaveABatchInFlightForTheNextAttempt()
+      throws Exception {
+    GenerationId genId = newGenerationId();
+    IndexingSchedulerBatch older = addConcurrent(genId);
+    removeWhileHandOverIsPinned(
+        () -> this.queue.cancel(genId, older.attemptId, new RuntimeException("1")));
+    older.future.complete(null);
+
+    IndexingSchedulerBatch first = addConcurrent(genId);
+    IndexingSchedulerBatch second = addConcurrent(genId, first.attemptId.get());
+    this.queue.cancel(genId, first.attemptId, new RuntimeException("2"));
+
+    Assert.assertTrue(first.future.isCompletedExceptionally());
+    Assert.assertTrue(second.future.isCompletedExceptionally());
+  }
+
+  /**
+   * Dispatches the next batch and holds it between leaving the wrapped queue and being tracked
+   * here, which is the window in which {@code duringHandOver} runs.
+   */
+  private void removeWhileHandOverIsPinned(Runnable duringHandOver) throws InterruptedException {
+    AtomicReference<Throwable> dispatchFailure = new AtomicReference<>();
     Thread dispatcher =
         new Thread(
             () -> {
               try {
                 this.queue.remove();
-              } catch (InterruptedException e) {
-                throw new IllegalStateException(e);
+              } catch (Throwable t) {
+                dispatchFailure.set(t);
               }
             });
-    // The dispatcher takes the new batch from the wrapped queue, then blocks on this queue's lock
+    // The dispatcher takes the batch from the wrapped queue, then blocks on this queue's lock
     // before tracking it. Holding the lock here pins it in that window.
     synchronized (this.queue) {
       dispatcher.start();
       awaitCondition(() -> dispatcher.getState() == Thread.State.BLOCKED);
-      second = this.queue.cancel(genId, Optional.empty(), new RuntimeException("2"));
+      duringHandOver.run();
     }
     dispatcher.join(TimeUnit.SECONDS.toMillis(TIMEOUT_SECONDS));
-
-    older.future.complete(null);
-    Assert.assertTrue(first.isDone());
-    Assert.assertFalse(second.isDone());
-    newer.future.complete(null);
-    Assert.assertTrue(second.isDone());
+    Assert.assertNull(dispatchFailure.get());
   }
 
   @Test
@@ -301,7 +372,11 @@ public class ConcurrentBatchSchedulerQueueTest {
   }
 
   private IndexingSchedulerBatch addConcurrent(GenerationId genId) {
-    IndexingSchedulerBatch batch = concurrent(genId);
+    return addConcurrent(genId, new ObjectId());
+  }
+
+  private IndexingSchedulerBatch addConcurrent(GenerationId genId, ObjectId attemptId) {
+    IndexingSchedulerBatch batch = batch(genId, Optional.of(attemptId), true);
     this.queue.add(batch);
     return batch;
   }

@@ -7,10 +7,12 @@ import static com.xgen.testing.mongot.mock.replication.mongodb.common.DocumentIn
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.xgen.mongot.featureflag.FeatureFlags;
 import com.xgen.mongot.index.version.IndexFormatVersion;
 import com.xgen.mongot.metrics.MetricsFactory;
 import com.xgen.mongot.monitor.ToggleGate;
@@ -20,17 +22,29 @@ import com.xgen.mongot.replication.mongodb.common.DocumentIndexer;
 import com.xgen.mongot.replication.mongodb.common.IndexCommitUserData;
 import com.xgen.mongot.replication.mongodb.common.IndexingWorkScheduler;
 import com.xgen.mongot.replication.mongodb.common.InitialSyncException;
+import com.xgen.mongot.util.BsonUtils;
 import com.xgen.mongot.util.mongodb.CollectionScanAggregateCommand;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
+import org.bson.BsonBinary;
+import org.bson.BsonDocument;
+import org.bson.BsonInt32;
+import org.bson.BsonInt64;
 import org.bson.BsonTimestamp;
+import org.bson.RawBsonDocument;
+import org.junit.Assert;
 import org.junit.Test;
 import org.junit.runner.RunWith;
 import org.junit.runners.JUnit4;
@@ -156,6 +170,143 @@ public class ParallelCollectionScanSessionTest {
         .isEqualTo(LATER_HIGH_WATER_MARK);
   }
 
+  /**
+   * The partitions of one index run in separate scanners, so the limit on its concurrent batches
+   * only holds if the factory hands them the same permits.
+   */
+  @Test
+  public void scannersOfOneSessionShareTheLimitOnConcurrentBatches() throws Exception {
+    IndexingWorkScheduler scheduler = mock(IndexingWorkScheduler.class);
+    List<CompletableFuture<Void>> concurrentBatches = new CopyOnWriteArrayList<>();
+    when(scheduler.schedule(any(), any(), any(), any(), any(), any(), any(), eq(true)))
+        .thenAnswer(
+            invocation -> {
+              CompletableFuture<Void> indexed = new CompletableFuture<>();
+              concurrentBatches.add(indexed);
+              return indexed;
+            });
+
+    Scans scans = startScans(contextWith(2, scheduler), 3);
+
+    awaitBatches(concurrentBatches, 2);
+    // The third partition waits for a permit, though its batch is ready.
+    Thread.sleep(300);
+    assertThat(concurrentBatches).hasSize(2);
+
+    concurrentBatches.get(0).complete(null);
+    awaitBatches(concurrentBatches, 3);
+
+    concurrentBatches.forEach(batch -> batch.complete(null));
+    scans.join();
+  }
+
+  /** With a limit of 1 the scheduler already runs an index's batches one at a time. */
+  @Test
+  public void scannersDoNotWaitForPermitsWhenBatchesAreNotConcurrent() throws Exception {
+    IndexingWorkScheduler scheduler = mock(IndexingWorkScheduler.class);
+    List<CompletableFuture<Void>> batches = new CopyOnWriteArrayList<>();
+    when(scheduler.schedule(any(), any(), any(), any(), any(), any(), any()))
+        .thenAnswer(
+            invocation -> {
+              CompletableFuture<Void> indexed = new CompletableFuture<>();
+              batches.add(indexed);
+              return indexed;
+            });
+
+    Scans scans = startScans(contextWith(1, scheduler), 3);
+
+    awaitBatches(batches, 3);
+    verify(scheduler, never()).schedule(any(), any(), any(), any(), any(), any(), any(), eq(true));
+
+    batches.forEach(batch -> batch.complete(null));
+    scans.join();
+  }
+
+  /** Starts one scanner per partition, each scanning a single batch over its own cursor. */
+  private Scans startScans(InitialSyncContext context, int partitions) throws Exception {
+    InitialSyncMongoClient mongoClient = mock(InitialSyncMongoClient.class);
+    when(mongoClient.getCollectionAggregateCommandMongoClient(any(), any(), any(), any()))
+        .thenAnswer(invocation -> oneBatchCursor());
+
+    ParallelCollectionScanResumeState resumeState = resumeState(HIGH_WATER_MARK, partitions);
+    ParallelCollectionScannerFactory factory =
+        ParallelCollectionScanSession.scannerFactory(
+            FIXED_CLOCK, context, mongoClient, resumeState, metricsFactory());
+
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    List<Thread> threads = new ArrayList<>();
+    for (ParallelCollectionScanPartitionState partition : resumeState.getPartitions()) {
+      ParallelCollectionScanner scanner = factory.create(HIGH_WATER_MARK, partition, () -> false);
+      Thread scan =
+          new Thread(
+              () -> {
+                try {
+                  scanner.scanUntil(Instant.EPOCH.plus(SCAN_TIME));
+                } catch (Throwable t) {
+                  failure.set(t);
+                }
+              });
+      scan.start();
+      threads.add(scan);
+    }
+    return new Scans(threads, failure);
+  }
+
+  /** The running scanner threads and the first failure any of them hit. */
+  private record Scans(List<Thread> threads, AtomicReference<Throwable> failure) {
+    void join() throws InterruptedException {
+      for (Thread thread : this.threads) {
+        thread.join(TimeUnit.SECONDS.toMillis(5));
+        Assert.assertFalse("a scanner did not finish", thread.isAlive());
+      }
+      Assert.assertNull(this.failure.get());
+    }
+  }
+
+  private static void awaitBatches(List<CompletableFuture<Void>> batches, int expected)
+      throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (batches.size() < expected) {
+      Assert.assertTrue("timed out waiting for batches", System.nanoTime() < deadline);
+      Thread.sleep(10);
+    }
+  }
+
+  /** A cursor that yields one batch and is then exhausted. */
+  private static CollectionScanMongoClient<InitialSyncException> oneBatchCursor() throws Exception {
+    CollectionScanMongoClient<InitialSyncException> cursor = mock(CollectionScanMongoClient.class);
+    when(cursor.hasNext()).thenReturn(true).thenReturn(false);
+    List<RawBsonDocument> documents =
+        List.of(BsonUtils.documentToRaw(new BsonDocument("_id", new BsonInt32(1))));
+    when(cursor.getNext()).thenReturn(documents);
+    when(cursor.getPostBatchResumeToken())
+        .thenReturn(
+            Optional.of(
+                new BsonDocument()
+                    .append("$recordId", new BsonInt64(1))
+                    .append("$initialSyncId", new BsonBinary(INITIAL_SYNC_ID))));
+    return cursor;
+  }
+
+  private InitialSyncContext contextWith(
+      int parallelScanMaxConcurrentBatches, IndexingWorkScheduler scheduler) {
+    return InitialSyncContext.create(
+        MOCK_INDEX_DEFINITION_GENERATION,
+        scheduler,
+        this.indexer,
+        IGNORE_METRICS,
+        Optional.empty(),
+        false,
+        true,
+        true,
+        3,
+        parallelScanMaxConcurrentBatches,
+        ToggleGate.opened(),
+        Optional.empty(),
+        FeatureFlags.getDefault(),
+        new InitialSyncPauseState());
+  }
+
   private ParallelCollectionScanSession session(ParallelCollectionScanResumeState resumeState) {
     return new ParallelCollectionScanSession(context(), resumeState, this.dispatcher);
   }
@@ -176,6 +327,26 @@ public class ParallelCollectionScanSessionTest {
 
   private static MetricsFactory metricsFactory() {
     return new MetricsFactory("test", new SimpleMeterRegistry());
+  }
+
+  private static ParallelCollectionScanResumeState resumeState(
+      BsonTimestamp highWaterMark, int partitionCount) {
+    List<ParallelCollectionScanPartitionState> partitions = new ArrayList<>();
+    for (int i = 0; i < partitionCount; i++) {
+      partitions.add(
+          new ParallelCollectionScanPartitionState(
+              i,
+              i == 0 ? Optional.empty() : Optional.of(i * 100L),
+              i == partitionCount - 1 ? Optional.empty() : Optional.of((i + 1) * 100L),
+              Optional.empty(),
+              false));
+    }
+    return new ParallelCollectionScanResumeState(
+        IndexFormatVersion.CURRENT.versionNumber,
+        INITIAL_SYNC_ID,
+        Optional.of("shard0-0:27017"),
+        highWaterMark,
+        partitions);
   }
 
   private static ParallelCollectionScanResumeState resumeState(BsonTimestamp highWaterMark) {

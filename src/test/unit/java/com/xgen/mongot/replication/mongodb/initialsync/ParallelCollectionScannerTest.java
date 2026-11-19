@@ -7,6 +7,7 @@ import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.argThat;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
+import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -36,6 +37,7 @@ import java.util.Optional;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Semaphore;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
@@ -159,6 +161,7 @@ public class ParallelCollectionScannerTest {
     private final InitialSyncContext context;
     private final ParallelCollectionScanPartitionState partition;
     private final AtomicBoolean abortRequested = new AtomicBoolean(false);
+    private final Semaphore batchPermits = new Semaphore(1, true);
     private final ParallelCollectionScanner scanner;
 
     private Fixture(ParallelCollectionScanPartitionState partition, Clock clock) throws Exception {
@@ -207,6 +210,7 @@ public class ParallelCollectionScannerTest {
               this.partition,
               INITIAL_SYNC_ID,
               this.abortRequested::get,
+              Optional.of(this.batchPermits),
               new MetricsFactory("test", new SimpleMeterRegistry()));
     }
 
@@ -458,6 +462,112 @@ public class ParallelCollectionScannerTest {
 
     Assert.assertNull(failure.get());
     Assert.assertEquals(Optional.of(2L), fixture.partition.getResumeRecordId());
+  }
+
+  @Test
+  public void scanHoldsABatchPermitWhileItsBatchIsBeingIndexed() throws Exception {
+    Fixture fixture = Fixture.withBatch(unboundedPartition(), new Batch(documents(1), 1));
+    CompletableFuture<Void> indexed = new CompletableFuture<>();
+    doReturn(indexed)
+        .when(fixture.indexingWorkScheduler)
+        .schedule(any(), any(), any(), any(), any(), any(), any());
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    CountDownLatch scanFinished = new CountDownLatch(1);
+
+    startScan(fixture, failure, scanFinished);
+
+    awaitPermits(fixture, 0);
+    Assert.assertFalse(scanFinished.await(200, TimeUnit.MILLISECONDS));
+
+    indexed.complete(null);
+    Assert.assertTrue(scanFinished.await(5, TimeUnit.SECONDS));
+    Assert.assertNull(failure.get());
+    Assert.assertEquals(1, fixture.batchPermits.availablePermits());
+  }
+
+  @Test
+  public void scanWaitsForABatchPermitBeforeSchedulingItsBatch() throws Exception {
+    Fixture fixture = Fixture.withBatch(unboundedPartition(), new Batch(documents(1), 1));
+    fixture.batchPermits.acquire();
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    CountDownLatch scanFinished = new CountDownLatch(1);
+
+    startScan(fixture, failure, scanFinished);
+
+    Assert.assertFalse(scanFinished.await(300, TimeUnit.MILLISECONDS));
+    verify(fixture.indexingWorkScheduler, never())
+        .schedule(any(), any(), any(), any(), any(), any(), any());
+
+    fixture.batchPermits.release();
+    Assert.assertTrue(scanFinished.await(5, TimeUnit.SECONDS));
+    Assert.assertNull(failure.get());
+    verify(fixture.indexingWorkScheduler).schedule(any(), any(), any(), any(), any(), any(), any());
+    Assert.assertEquals(1, fixture.batchPermits.availablePermits());
+  }
+
+  @Test
+  public void scanReleasesItsBatchPermitWhenIndexingFails() throws Exception {
+    Fixture fixture = Fixture.withBatch(unboundedPartition(), new Batch(documents(1), 1));
+    doReturn(CompletableFuture.failedFuture(new IllegalStateException("indexing failed")))
+        .when(fixture.indexingWorkScheduler)
+        .schedule(any(), any(), any(), any(), any(), any(), any());
+
+    Assert.assertThrows(IllegalStateException.class, () -> fixture.scanner.scanUntil(NO_DEADLINE));
+
+    Assert.assertEquals(1, fixture.batchPermits.availablePermits());
+  }
+
+  @Test
+  public void scanReleasesItsBatchPermitWhenSchedulingThrows() throws Exception {
+    Fixture fixture = Fixture.withBatch(unboundedPartition(), new Batch(documents(1), 1));
+    doThrow(new IllegalStateException("scheduler shut down"))
+        .when(fixture.indexingWorkScheduler)
+        .schedule(any(), any(), any(), any(), any(), any(), any());
+
+    Assert.assertThrows(IllegalStateException.class, () -> fixture.scanner.scanUntil(NO_DEADLINE));
+
+    Assert.assertEquals(1, fixture.batchPermits.availablePermits());
+  }
+
+  @Test
+  public void scanStopsWithAShutDownWhenInterruptedWhileWaitingForAPermit() throws Exception {
+    Fixture fixture = Fixture.withBatch(unboundedPartition(), new Batch(documents(1), 1));
+    fixture.batchPermits.acquire();
+    AtomicReference<Throwable> failure = new AtomicReference<>();
+    CountDownLatch scanFinished = new CountDownLatch(1);
+
+    Thread scanner = startScan(fixture, failure, scanFinished);
+    Assert.assertFalse(scanFinished.await(200, TimeUnit.MILLISECONDS));
+    scanner.interrupt();
+
+    Assert.assertTrue(scanFinished.await(5, TimeUnit.SECONDS));
+    Assert.assertTrue(failure.get() instanceof InitialSyncException);
+    verify(fixture.indexingWorkScheduler, never())
+        .schedule(any(), any(), any(), any(), any(), any(), any());
+  }
+
+  private static Thread startScan(
+      Fixture fixture, AtomicReference<Throwable> failure, CountDownLatch scanFinished) {
+    Thread thread =
+        new Thread(
+            () -> {
+              try {
+                fixture.scanner.scanUntil(NO_DEADLINE);
+              } catch (Throwable t) {
+                failure.set(t);
+              }
+              scanFinished.countDown();
+            });
+    thread.start();
+    return thread;
+  }
+
+  private static void awaitPermits(Fixture fixture, int expected) throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (fixture.batchPermits.availablePermits() != expected) {
+      Assert.assertTrue("timed out waiting for permits", System.nanoTime() < deadline);
+      Thread.sleep(10);
+    }
   }
 
   @Test

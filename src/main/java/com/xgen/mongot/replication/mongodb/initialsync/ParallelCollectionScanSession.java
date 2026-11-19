@@ -9,6 +9,8 @@ import java.io.Closeable;
 import java.time.Clock;
 import java.time.Duration;
 import java.util.HashMap;
+import java.util.Optional;
+import java.util.concurrent.Semaphore;
 
 /**
  * One parallel natural-order collection scan, from the plan that partitioned the collection through
@@ -90,6 +92,13 @@ class ParallelCollectionScanSession implements Closeable {
       InitialSyncMongoClient mongoClient,
       ParallelCollectionScanResumeState resumeState,
       MetricsFactory metricsFactory) {
+    // One set of permits for the whole session, so the index's partitions share the limit on how
+    // many of its scan batches are indexed at once. The scheduler already runs an index's ordinary
+    // batches one at a time, so only batches that run concurrently need the limit.
+    Optional<Semaphore> batchPermits =
+        context.runsParallelScanBatchesConcurrently()
+            ? Optional.of(new Semaphore(context.getParallelScanMaxConcurrentBatches(), true))
+            : Optional.empty();
     return (highWaterMark, partitionState, abortRequested) ->
         new ParallelCollectionScanner(
             clock,
@@ -98,6 +107,7 @@ class ParallelCollectionScanSession implements Closeable {
             partitionState,
             resumeState.getInitialSyncId(),
             abortRequested,
+            batchPermits,
             metricsFactory);
   }
 

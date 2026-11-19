@@ -58,7 +58,7 @@ public abstract class IndexingWorkScheduler extends Thread {
   // higher priority than batches in its current queues.
   private final Semaphore concurrentIndexingBatches;
 
-  private final SchedulerQueue<IndexingSchedulerBatch> schedulerQueue;
+  private final SchedulerWorkQueue<IndexingSchedulerBatch> schedulerQueue;
 
   private final Counter enqueueCounter;
 
@@ -77,10 +77,37 @@ public abstract class IndexingWorkScheduler extends Thread {
 
   protected IndexingWorkScheduler(
       NamedExecutorService executor, IndexingStrategy indexingStrategy) {
+    this(executor, indexingStrategy, 1, 1);
+  }
+
+  /**
+   * Creates a scheduler that, when {@code expectedConcurrentScanBatchesPerIndex} is above 1, lets
+   * batches scheduled as concurrent run alongside other batches of their index. It does not cap how
+   * many of an index's batches run at once, which is up to their producer. It runs up to {@code
+   * concurrentInitialSyncs * expectedConcurrentScanBatchesPerIndex + 1} batches at once, if that
+   * exceeds the default of {@value #NUM_CONCURRENT_INDEXING_BATCHES}: each concurrent initial sync
+   * can use its full share, and one slot is left for other work. At 1 or below, the concurrent flag
+   * is ignored and every index runs one batch at a time.
+   *
+   * @param expectedConcurrentScanBatchesPerIndex the most scan batches one index is expected to run
+   *     at once, which sizes the slots; the producer of the batches enforces it
+   * @param concurrentInitialSyncs the most initial syncs that may scan at once
+   */
+  protected IndexingWorkScheduler(
+      NamedExecutorService executor,
+      IndexingStrategy indexingStrategy,
+      int expectedConcurrentScanBatchesPerIndex,
+      int concurrentInitialSyncs) {
     super(indexingStrategy.getThreadName());
     this.executor = executor;
     this.indexingStrategy = indexingStrategy;
-    this.concurrentIndexingBatches = new Semaphore(NUM_CONCURRENT_INDEXING_BATCHES);
+    this.concurrentIndexingBatches =
+        new Semaphore(
+            expectedConcurrentScanBatchesPerIndex > 1
+                ? Math.max(
+                    NUM_CONCURRENT_INDEXING_BATCHES,
+                    concurrentInitialSyncs * expectedConcurrentScanBatchesPerIndex + 1)
+                : NUM_CONCURRENT_INDEXING_BATCHES);
     this.shutdownFuture = new CompletableFuture<>();
     this.shutdown = false;
 
@@ -89,7 +116,10 @@ public abstract class IndexingWorkScheduler extends Thread {
         new MetricsFactory("indexingWorkScheduler", executor.getMeterRegistry());
     var replicationTag = ServerStatusDataExtractor.Scope.REPLICATION.getTag();
 
-    this.schedulerQueue = new SchedulerQueue<>(metricsFactory);
+    this.schedulerQueue =
+        expectedConcurrentScanBatchesPerIndex > 1
+            ? new ConcurrentBatchSchedulerQueue<>(metricsFactory)
+            : new SchedulerQueue<>(metricsFactory);
     this.enqueueCounter = metricsFactory.counter("enqueueCalls");
     this.dequeueCounter = metricsFactory.counter("dequeueCalls");
 
@@ -297,7 +327,8 @@ public abstract class IndexingWorkScheduler extends Thread {
    * work is completed. If there was any in-progress work, this future will complete with the result
    * of that work (success unless there is a {@link ExceededLimitsException} or runtime exception)
    *
-   * <p>This does not prevent further work from being scheduled for this generationId.
+   * <p>This does not prevent further work from being scheduled for this generationId, except that
+   * later batches of the given {@code attemptId} are rejected.
    */
   public CompletableFuture<Void> cancel(
       GenerationId generationId, Optional<ObjectId> attemptId, Throwable reason) {
@@ -322,6 +353,32 @@ public abstract class IndexingWorkScheduler extends Thread {
       Optional<ObjectId> attemptId,
       Optional<IndexCommitUserData> commitUserData,
       IndexingMetricsUpdater indexingMetricsUpdater) {
+    return schedule(
+        batch,
+        priority,
+        indexer,
+        generationId,
+        attemptId,
+        commitUserData,
+        indexingMetricsUpdater,
+        false);
+  }
+
+  /**
+   * Like {@link #schedule(List, Priority, DocumentIndexer, GenerationId, Optional, Optional,
+   * IndexingMetricsUpdater)}, but a batch with {@code runsConcurrently} may run alongside other
+   * batches of its index, provided this scheduler allows it. The caller owns their ordering, and
+   * must not schedule an ordinary batch for the generation while concurrent ones are outstanding.
+   */
+  public CompletableFuture<Void> schedule(
+      List<DocumentEvent> batch,
+      Priority priority,
+      DocumentIndexer indexer,
+      GenerationId generationId,
+      Optional<ObjectId> attemptId,
+      Optional<IndexCommitUserData> commitUserData,
+      IndexingMetricsUpdater indexingMetricsUpdater,
+      boolean runsConcurrently) {
     synchronized (this) { // https://github.com/mockito/mockito/issues/2970
       if (this.shutdown) {
         String message =
@@ -342,7 +399,8 @@ public abstract class IndexingWorkScheduler extends Thread {
               generationId,
               attemptId,
               commitUserData,
-              indexingMetricsUpdater));
+              indexingMetricsUpdater,
+              runsConcurrently));
       this.enqueueCounter.increment();
 
       return future;

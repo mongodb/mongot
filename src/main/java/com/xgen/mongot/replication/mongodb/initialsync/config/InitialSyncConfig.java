@@ -25,7 +25,9 @@ import org.slf4j.LoggerFactory;
  * @param parallelPartitionCount The number of parallel partitions to use when parallel
  *     natural-order scan is enabled.
  * @param parallelScanMaxConcurrentBatches The maximum number of one index's collection-scan batches
- *     that may be indexed at the same time during a parallel natural-order scan.
+ *     that may be indexed at the same time during a parallel natural-order scan. At 1, they are
+ *     indexed one at a time. Above 1, the indexing scheduler also gets room for this many batches
+ *     per concurrent initial sync.
  */
 public record InitialSyncConfig(
     Duration collectionScanTime,

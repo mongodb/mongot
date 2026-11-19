@@ -5,6 +5,7 @@ import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertThrows;
 import static org.junit.Assert.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.after;
 import static org.mockito.Mockito.doAnswer;
 import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.timeout;
@@ -287,6 +288,25 @@ public class DefaultIndexingWorkSchedulerTest {
 
     // after the first batch is completed, indexing for the second batch can begin
     verify(indexer, timeout(500).times(2)).indexDocumentEvent(any());
+  }
+
+  @Test
+  public void testConcurrentBatchesRunOneAtATimeWhenNotAllowed() throws Exception {
+    DefaultIndexingWorkScheduler scheduler = scheduler();
+    CountDownLatch finishIndexing = new CountDownLatch(1);
+    DocumentIndexer indexer = indexer();
+    doAnswer(hangUntil(finishIndexing)).when(indexer).indexDocumentEvent(any());
+    GenerationId genId = new GenerationId(new ObjectId(), Generation.CURRENT);
+
+    CompletableFuture<Void> first = scheduleConcurrentBatch(scheduler, indexer, genId);
+    CompletableFuture<Void> second = scheduleConcurrentBatch(scheduler, indexer, genId);
+
+    // The second waits for the first, as for any other batches of one index.
+    verify(indexer, after(300).times(1)).indexDocumentEvent(any());
+    finishIndexing.countDown();
+    first.get(5, TimeUnit.SECONDS);
+    second.get(5, TimeUnit.SECONDS);
+    verify(indexer, times(2)).indexDocumentEvent(any());
   }
 
   @Test
@@ -641,7 +661,8 @@ public class DefaultIndexingWorkSchedulerTest {
   public void testMetricSanity() throws Exception {
     MeterRegistry registry = new SimpleMeterRegistry();
     DefaultIndexingWorkScheduler scheduler =
-        new DefaultIndexingWorkScheduler(Executors.fixedSizeThreadPool("indexing", 1, registry));
+        new DefaultIndexingWorkScheduler(
+            Executors.fixedSizeThreadPool("indexing", 1, registry), 1, 1);
     DocumentIndexer indexer = indexer();
     ObjectId indexId = new ObjectId();
     GenerationId genId = new GenerationId(new ObjectId(), Generation.CURRENT);
@@ -817,13 +838,40 @@ public class DefaultIndexingWorkSchedulerTest {
   private DefaultIndexingWorkScheduler singleIndexingThreadScheduler() {
     MeterRegistry meterRegistry = new SimpleMeterRegistry();
     return new DefaultIndexingWorkScheduler(
-        Executors.fixedSizeThreadPool("indexing", 1, meterRegistry));
+        Executors.fixedSizeThreadPool("indexing", 1, meterRegistry), 1, 1);
   }
 
   private DefaultIndexingWorkScheduler scheduler() {
     SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
     NamedExecutorService executor = Executors.fixedSizeThreadPool("indexing", 2, meterRegistry);
-    return DefaultIndexingWorkScheduler.create(executor);
+    return DefaultIndexingWorkScheduler.create(executor, 1, 1);
+  }
+
+  private static Answer<Void> hangUntil(CountDownLatch latch) {
+    return invocation -> {
+      latch.await();
+      return null;
+    };
+  }
+
+  private static CompletableFuture<Void> scheduleConcurrentBatch(
+      DefaultIndexingWorkScheduler scheduler, DocumentIndexer indexer, GenerationId genId) {
+    ObjectId indexId = new ObjectId();
+    RawBsonDocument document =
+        BsonUtils.documentToRaw(
+            new BsonDocument(indexId.toString(), new BsonDocument("_id", new BsonInt32(1))));
+    DocumentEvent insertDocument =
+        DocumentEvent.createInsert(
+            DocumentMetadata.fromMetadataNamespace(Optional.of(document), indexId), document);
+    return scheduler.schedule(
+        List.of(insertDocument),
+        SchedulerQueue.Priority.INITIAL_SYNC_COLLECTION_SCAN,
+        indexer,
+        genId,
+        Optional.of(new ObjectId()),
+        Optional.empty(),
+        IGNORE_METRICS,
+        true);
   }
 
   private DocumentIndexer indexer() {

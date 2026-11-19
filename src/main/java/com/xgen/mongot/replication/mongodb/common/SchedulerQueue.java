@@ -385,6 +385,15 @@ public class SchedulerQueue<T extends SchedulerQueue.SchedulerBatch>
     return indexBatches == null ? Optional.empty() : indexBatches.next();
   }
 
+  /**
+   * Returns true if {@link #cancel} was called with the batch's attempt id. Used by {@link
+   * ConcurrentBatchSchedulerQueue} to tell that a cancel has covered a dispatched batch.
+   */
+  synchronized boolean hasCancelledAttempt(SchedulerBatch batch) {
+    return batch.attemptId.isPresent()
+        && this.failedIndexingAttempts.containsKey(batch.attemptId.get());
+  }
+
   @TestOnly
   @VisibleForTesting
   public synchronized int getFailedIndexingAttemptsSize() {

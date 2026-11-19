@@ -47,6 +47,12 @@ public class InitialSyncContext {
   private final Optional<AutoEmbeddingMaterializedViewConfig> autoEmbeddingMaterializedViewConfig;
   private final FeatureFlags featureFlags;
 
+  /**
+   * Identifies this sync attempt to the scheduler. Cancelling with it makes the scheduler reject
+   * the attempt's later batches, and tells it which dispatched batches the cancel covers.
+   */
+  private final ObjectId attemptId;
+
   private InitialSyncContext(
       IndexDefinitionGeneration indexDefinitionGeneration,
       IndexingWorkScheduler indexingWorkScheduler,
@@ -63,7 +69,8 @@ public class InitialSyncContext {
       Gate initialSyncGate,
       Optional<AutoEmbeddingMaterializedViewConfig> autoEmbeddingMaterializedViewConfig,
       FeatureFlags featureFlags,
-      InitialSyncPauseState initialSyncPauseState) {
+      InitialSyncPauseState initialSyncPauseState,
+      ObjectId attemptId) {
 
     this.indexDefinitionGeneration = indexDefinitionGeneration;
     this.indexingWorkScheduler = indexingWorkScheduler;
@@ -84,6 +91,7 @@ public class InitialSyncContext {
     this.initialSyncPauseState = initialSyncPauseState;
     this.autoEmbeddingMaterializedViewConfig = autoEmbeddingMaterializedViewConfig;
     this.featureFlags = featureFlags;
+    this.attemptId = attemptId;
   }
 
   @TestOnly
@@ -147,7 +155,8 @@ public class InitialSyncContext {
         initialSyncGate,
         autoEmbeddingMaterializedViewConfig,
         featureFlags,
-        initialSyncPauseState);
+        initialSyncPauseState,
+        new ObjectId());
   }
 
   public FeatureFlags getFeatureFlags() {
@@ -266,6 +275,14 @@ public class InitialSyncContext {
       List<DocumentEvent> batch,
       SchedulerQueue.Priority priority,
       Optional<IndexCommitUserData> commitUserData) {
+    return schedule(batch, priority, commitUserData, false);
+  }
+
+  private CompletableFuture<Void> schedule(
+      List<DocumentEvent> batch,
+      SchedulerQueue.Priority priority,
+      Optional<IndexCommitUserData> commitUserData,
+      boolean runsConcurrently) {
 
     if (this.initialSyncGate.isClosed()) {
       return CompletableFuture.failedFuture(
@@ -278,20 +295,32 @@ public class InitialSyncContext {
               new PauseInitialSyncException(
                   "Initial sync for index " + getIndexId() + " is paused")));
     }
+    if (runsConcurrently) {
+      return this.indexingWorkScheduler.schedule(
+          batch,
+          priority,
+          this.indexer,
+          getGenerationId(),
+          Optional.of(this.attemptId),
+          commitUserData,
+          this.indexMetricsUpdater.getIndexingMetricsUpdater(),
+          true);
+    }
     return this.indexingWorkScheduler.schedule(
         batch,
         priority,
         this.indexer,
         getGenerationId(),
-        Optional.empty(),
+        Optional.of(this.attemptId),
         commitUserData,
         this.indexMetricsUpdater.getIndexingMetricsUpdater());
   }
 
   /**
-   * Schedules a batch to be indexed without staging commit data with it, for the parallel
-   * collection scan: one supplier assembles every partition's position, whereas a per-batch blob
-   * would let whichever partition committed last overwrite the others.
+   * Schedules a batch to be indexed without staging commit data with it, for a sync that uses the
+   * parallel collection scan, whether the batch comes from the scan or from the change stream that
+   * follows it: one supplier assembles every partition's position, whereas a per-batch blob would
+   * let whichever partition committed last overwrite the others.
    */
   public CompletableFuture<Void> scheduleWithoutCommitUserData(
       List<DocumentEvent> batch, SchedulerQueue.Priority priority) {
@@ -299,12 +328,38 @@ public class InitialSyncContext {
   }
 
   /**
-   * Cancels all batches for this context's GenerationId.
+   * Schedules a parallel-scan batch without commit data, like {@link
+   * #scheduleWithoutCommitUserData}, but the batch may be indexed alongside this sync's other scan
+   * batches. The caller must keep no more than {@link #getParallelScanMaxConcurrentBatches()} of
+   * them outstanding. It is scheduled as an ordinary batch instead when that limit is 1, and always
+   * for auto-embedding indexes.
+   *
+   * <p>Every partition's scan must have settled its batches before the sync schedules an ordinary
+   * batch, which the scan window already guarantees.
+   */
+  public CompletableFuture<Void> scheduleParallelScanBatch(
+      List<DocumentEvent> batch, SchedulerQueue.Priority priority) {
+    return schedule(batch, priority, Optional.empty(), runsParallelScanBatchesConcurrently());
+  }
+
+  /**
+   * Whether {@link #scheduleParallelScanBatch} lets this sync's scan batches be indexed alongside
+   * each other. Auto-embedding indexes never do, and neither does a limit of 1.
+   */
+  boolean runsParallelScanBatchesConcurrently() {
+    return this.parallelScanMaxConcurrentBatches > 1
+        && !getIndexDefinition().isAutoEmbeddingIndex();
+  }
+
+  /**
+   * Cancels all batches for this context's GenerationId. Later batches of this sync attempt are
+   * rejected.
    *
    * <p>Shortcut for {@link IndexingWorkScheduler#cancel}
    */
   public CompletableFuture<Void> cancel(Throwable reason) {
-    return this.indexingWorkScheduler.cancel(getGenerationId(), Optional.empty(), reason);
+    return this.indexingWorkScheduler.cancel(
+        getGenerationId(), Optional.of(this.attemptId), reason);
   }
 
   /** A string used to uniquely identify InitialSyncContext. */
@@ -351,6 +406,7 @@ public class InitialSyncContext {
         this.initialSyncGate,
         this.autoEmbeddingMaterializedViewConfig,
         this.featureFlags,
-        this.initialSyncPauseState);
+        this.initialSyncPauseState,
+        this.attemptId);
   }
 }

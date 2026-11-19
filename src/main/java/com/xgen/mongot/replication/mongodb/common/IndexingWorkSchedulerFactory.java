@@ -69,6 +69,23 @@ public class IndexingWorkSchedulerFactory {
       Supplier<EmbeddingServiceManager> embeddingServiceManagerSupplier,
       MeterRegistry registry,
       Optional<ThreadPoolResourceMetrics.Bindings> attributionBindings) {
+    return create(
+        numIndexingThreads, embeddingServiceManagerSupplier, registry, attributionBindings, 1, 1);
+  }
+
+  /**
+   * Like {@link #create(int, Supplier, MeterRegistry, Optional)}, optionally letting the DEFAULT
+   * scheduler run concurrent batches of one index together. A {@code
+   * expectedConcurrentScanBatchesPerIndex} above 1 enables this and, with {@code
+   * concurrentInitialSyncs}, sizes the scheduler's batch slots.
+   */
+  public static IndexingWorkSchedulerFactory create(
+      int numIndexingThreads,
+      Supplier<EmbeddingServiceManager> embeddingServiceManagerSupplier,
+      MeterRegistry registry,
+      Optional<ThreadPoolResourceMetrics.Bindings> attributionBindings,
+      int expectedConcurrentScanBatchesPerIndex,
+      int concurrentInitialSyncs) {
     log.info(
         "Creating IndexingWorkSchedulerFactory with DEFAULT, CUSTOM_VECTOR_ENGINE and "
             + "EMBEDDING strategies");
@@ -76,7 +93,8 @@ public class IndexingWorkSchedulerFactory {
     attributionBindings.ifPresent(
         bindings -> bindings.forSubsystem("replication").register(executor, registry));
     DefaultIndexingWorkScheduler defaultIndexingWorkScheduler =
-        DefaultIndexingWorkScheduler.create(executor);
+        DefaultIndexingWorkScheduler.create(
+            executor, expectedConcurrentScanBatchesPerIndex, concurrentInitialSyncs);
     CustomVectorEngineIndexingWorkScheduler customVectorEngineIndexingWorkScheduler =
         CustomVectorEngineIndexingWorkScheduler.create(executor);
     EmbeddingIndexingWorkScheduler embeddingIndexingWorkScheduler =
@@ -106,12 +124,28 @@ public class IndexingWorkSchedulerFactory {
       int numIndexingThreads,
       MeterRegistry registry,
       Optional<ThreadPoolResourceMetrics.Bindings> attributionBindings) {
+    return createWithoutEmbeddingStrategy(numIndexingThreads, registry, attributionBindings, 1, 1);
+  }
+
+  /**
+   * Like {@link #createWithoutEmbeddingStrategy(int, MeterRegistry, Optional)}, optionally letting
+   * the DEFAULT scheduler run concurrent batches of one index together. A {@code
+   * expectedConcurrentScanBatchesPerIndex} above 1 enables this and, with {@code
+   * concurrentInitialSyncs}, sizes the scheduler's batch slots.
+   */
+  public static IndexingWorkSchedulerFactory createWithoutEmbeddingStrategy(
+      int numIndexingThreads,
+      MeterRegistry registry,
+      Optional<ThreadPoolResourceMetrics.Bindings> attributionBindings,
+      int expectedConcurrentScanBatchesPerIndex,
+      int concurrentInitialSyncs) {
     log.info("Creating IndexingWorkSchedulerFactory without EMBEDDING strategy");
     var executor = Executors.fixedSizeThreadPool("indexing", numIndexingThreads, registry);
     attributionBindings.ifPresent(
         bindings -> bindings.forSubsystem("replication").register(executor, registry));
     DefaultIndexingWorkScheduler defaultIndexingWorkScheduler =
-        DefaultIndexingWorkScheduler.create(executor);
+        DefaultIndexingWorkScheduler.create(
+            executor, expectedConcurrentScanBatchesPerIndex, concurrentInitialSyncs);
     CustomVectorEngineIndexingWorkScheduler customVectorEngineIndexingWorkScheduler =
         CustomVectorEngineIndexingWorkScheduler.create(executor);
     return new IndexingWorkSchedulerFactory(

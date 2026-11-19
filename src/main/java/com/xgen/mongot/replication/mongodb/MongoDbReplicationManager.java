@@ -353,6 +353,10 @@ public class MongoDbReplicationManager implements ReplicationManager {
         bindings ->
             bindings.forSubsystem("replication").register(lifecycleExecutor, meterRegistry));
 
+    int expectedConcurrentScanBatchesPerIndex =
+        initialSyncConfig.enableParallelNaturalOrderScan()
+            ? initialSyncConfig.parallelScanMaxConcurrentBatches()
+            : 1;
     var indexingWorkSchedulerFactory =
         embeddingServiceManagerSupplier
             .map(
@@ -361,11 +365,17 @@ public class MongoDbReplicationManager implements ReplicationManager {
                         replicationConfig.numIndexingThreads,
                         supplier,
                         meterRegistry,
-                        attributionBindings))
+                        attributionBindings,
+                        expectedConcurrentScanBatchesPerIndex,
+                        replicationConfig.numConcurrentInitialSyncs))
             .orElseGet(
                 () ->
                     IndexingWorkSchedulerFactory.createWithoutEmbeddingStrategy(
-                        replicationConfig.numIndexingThreads, meterRegistry, attributionBindings));
+                        replicationConfig.numIndexingThreads,
+                        meterRegistry,
+                        attributionBindings,
+                        expectedConcurrentScanBatchesPerIndex,
+                        replicationConfig.numConcurrentInitialSyncs));
 
     var decodingWorkScheduler =
         DecodingWorkScheduler.create(

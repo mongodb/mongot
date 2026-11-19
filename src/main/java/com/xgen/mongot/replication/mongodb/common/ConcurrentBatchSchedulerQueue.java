@@ -25,15 +25,17 @@ import org.jetbrains.annotations.TestOnly;
  * batch per index at a time. A concurrent batch is released from that limit as soon as it is
  * dispatched, so the next batch of its index can be dispatched while it runs.
  *
- * <p>The producer of concurrent batches owns their ordering and resume bookkeeping (the parallel
- * collection scan keeps one outstanding batch per partition and tracks each partition's resume
- * position itself). An index must not have both concurrent and non-concurrent batches at once, and
- * {@link #add} rejects one that does.
+ * <p>The producer of concurrent batches owns their ordering, resume bookkeeping and the number it
+ * keeps outstanding per index, which this queue does not limit (the parallel collection scan keeps
+ * one outstanding batch per partition, caps them across partitions, and tracks each partition's
+ * resume position itself). An index must not have both concurrent and non-concurrent batches at
+ * once, and {@link #add} rejects one that does.
  *
  * <p>{@link #cancel} is generation-wide, as in {@link SchedulerQueue}. The returned future
  * completes once every in-flight batch of the generation has finished. A failed concurrent batch
  * leaves the queue on its own, but the producer must still call {@link #cancel} to stop the rest of
- * its generation.
+ * its generation. A batch that a cancel reaches while it is being dispatched is recognised only by
+ * its attempt id, so a cancel that can land then must carry it.
  */
 public class ConcurrentBatchSchedulerQueue<T extends IndexingSchedulerBatch>
     implements SchedulerWorkQueue<T> {
@@ -115,9 +117,23 @@ public class ConcurrentBatchSchedulerQueue<T extends IndexingSchedulerBatch>
     this.inFlightConcurrentBatchesMap
         .computeIfAbsent(batch.generationId, unused -> new LinkedHashSet<>())
         .add(batch);
-    // Lets the index's next batch be dispatched while this one runs. The batch stays counted in the
-    // queued gauges until it finishes, see release().
-    this.queue.removeBatchAndRequeueIndex(batch);
+    // remove() takes the batch from the wrapped queue without this lock, so other threads can run
+    // before this method does. For example:
+    //   1. remove() takes batch A.
+    //   2. cancel() cancels A's attempt, and a new attempt adds batch B.
+    //   3. This method runs for A.
+    // The wrapped queue now holds B, not A, so it must not be asked to requeue A. A is still
+    // tracked, so it is released when it finishes, and the cancel in step 2 waits for it.
+    if (this.queue.hasCancelledAttempt(batch)) {
+      // The cancel dropped the index's list, but the wrapped queue still names A as in flight, and
+      // would take the next attempt's first batch for A when cancelled.
+      this.queue.clearInFlightBatch(batch.generationId, batch);
+      this.cancelledInFlightBatches.add(batch);
+    } else {
+      // Lets the index's next batch be dispatched while this one runs. The batch stays counted in
+      // the queued gauges until it finishes, see release().
+      this.queue.removeBatchAndRequeueIndex(batch);
+    }
     // Releases a batch that fails without being finalized.
     batch.future.whenComplete((result, throwable) -> release(batch));
   }

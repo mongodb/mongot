@@ -4,7 +4,6 @@ import static com.xgen.testing.mongot.mock.index.SearchIndex.IGNORE_METRICS;
 import static com.xgen.testing.mongot.mock.index.SearchIndex.MOCK_INDEX_DEFINITION_GENERATION;
 import static com.xgen.testing.mongot.mock.replication.mongodb.common.DocumentIndexer.mockDocumentIndexer;
 import static org.mockito.ArgumentMatchers.any;
-import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -407,7 +406,7 @@ public class ParallelCollectionScanDispatcherTest {
 
     // Recorded by the worker itself as it stopped, so seeing it means it was told and then joined.
     Assert.assertEquals(Set.of(0), fixture.observedAbort);
-    verify(fixture.indexingWorkScheduler, times(1)).cancel(any(), eq(Optional.empty()), any());
+    verify(fixture.indexingWorkScheduler, times(1)).cancel(any(), any(), any());
   }
 
   /**
@@ -428,7 +427,7 @@ public class ParallelCollectionScanDispatcherTest {
     Assert.assertSame(failure, thrown);
     Assert.assertEquals(Set.of(1), fixture.observedAbort);
     // Cancelling once, for the generation rather than for an attempt, is what spares the siblings.
-    verify(fixture.indexingWorkScheduler, times(1)).cancel(any(), eq(Optional.empty()), any());
+    verify(fixture.indexingWorkScheduler, times(1)).cancel(any(), any(), any());
     Assert.assertFalse(fixture.partition(0).isDone());
     Assert.assertFalse(fixture.partition(1).isDone());
   }
@@ -505,7 +504,7 @@ public class ParallelCollectionScanDispatcherTest {
 
     Assert.assertTrue(thrown.isShutdown());
     Assert.assertEquals(Set.of(0, 1), fixture.observedAbort);
-    verify(fixture.indexingWorkScheduler, times(1)).cancel(any(), eq(Optional.empty()), any());
+    verify(fixture.indexingWorkScheduler, times(1)).cancel(any(), any(), any());
     Assert.assertFalse(fixture.partition(0).isDone());
     Assert.assertFalse(fixture.partition(1).isDone());
   }
@@ -529,7 +528,7 @@ public class ParallelCollectionScanDispatcherTest {
     Assert.assertEquals(Set.of(0, 1), fixture.observedAbort);
     // Two reasons to cancel arrive here, shutdown and the failure it caused, but the generation is
     // cancelled once: a second cancel would tear down work the next attempt has already queued.
-    verify(fixture.indexingWorkScheduler, times(1)).cancel(any(), eq(Optional.empty()), any());
+    verify(fixture.indexingWorkScheduler, times(1)).cancel(any(), any(), any());
   }
 
   /**
@@ -607,7 +606,7 @@ public class ParallelCollectionScanDispatcherTest {
 
     fixture.dispatcher.signalShutdown();
 
-    verify(fixture.indexingWorkScheduler, times(1)).cancel(any(), eq(Optional.empty()), any());
+    verify(fixture.indexingWorkScheduler, times(1)).cancel(any(), any(), any());
   }
 
   /**

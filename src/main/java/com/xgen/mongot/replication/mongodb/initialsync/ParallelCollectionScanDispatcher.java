@@ -119,8 +119,7 @@ class ParallelCollectionScanDispatcher implements Closeable {
     //      scanner is still reading and none of their batches are still being indexed,
     //   2. record how far each partition got, now that its worker has settled,
     //   3. join the batch that was in flight when the cancel was issued. This comes after the
-    //      workers because a cancel does not stop later submissions, so joining it first would
-    //      leave a running worker free to enqueue more afterwards.
+    //      workers so that nothing is still being scanned or scheduled once the window reports.
     awaitAll(workers);
     recordCycleEnd(workers);
     awaitCancellation();
