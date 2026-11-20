@@ -82,6 +82,7 @@ public class IndexFactory {
     when(indexFactory.getInitializedIndex(any(), any())).thenAnswer(getInitializedIndexAnswer);
     when(indexFactory.getInitializedIndex(any(), any(), any()))
         .thenAnswer(getInitializedIndexAnswer);
+    when(indexFactory.isReadyToInitialize(any())).thenReturn(true);
 
     return indexFactory;
   }

@@ -10,6 +10,7 @@ import static org.junit.Assert.fail;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.atLeast;
 import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
@@ -31,21 +32,26 @@ import com.xgen.mongot.index.status.IndexStatus;
 import com.xgen.mongot.metrics.MetricsFactory;
 import com.xgen.mongot.replication.ReplicationManager;
 import com.xgen.mongot.replication.mongodb.MongoDbReplicationManager;
+import com.xgen.testing.mongot.index.definition.VectorIndexDefinitionBuilder;
 import com.xgen.testing.mongot.mock.index.SearchIndex;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.io.IOException;
 import java.nio.file.NoSuchFileException;
+import java.time.Duration;
 import java.util.Optional;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 import org.bson.types.ObjectId;
 import org.junit.Test;
 
 public class IndexLifecycleManagerTest {
   static final Executor EXECUTOR = Executors.newFixedThreadPool(3);
+  static final Duration TEST_PRECONDITION_RETRY_DELAY = Duration.ofMillis(10);
 
   static class Mocks {
     IndexLifecycleManager indexLifecycleManager;
@@ -81,6 +87,14 @@ public class IndexLifecycleManagerTest {
     }
 
     static Mocks create(boolean startLifecycle) {
+      try {
+        return create(startLifecycle, mockIndexGeneration(new ObjectId()));
+      } catch (Exception e) {
+        throw new RuntimeException(e);
+      }
+    }
+
+    static Mocks create(boolean startLifecycle, IndexGeneration indexGeneration) {
       ReplicationManager replicationManager = mock(MongoDbReplicationManager.class);
       var replicationManagerWrapper =
           new DefaultLifecycleManager.ReplicationManagerWrapper(replicationManager);
@@ -89,7 +103,6 @@ public class IndexLifecycleManagerTest {
       MetricsFactory metricsFactory = new MetricsFactory("test", new SimpleMeterRegistry());
 
       try {
-        IndexGeneration indexGeneration = mockIndexGeneration(new ObjectId());
         InitializedIndexCatalog initializedIndexCatalog = new InitializedIndexCatalog();
         IndexFactory indexFactory = mockIndexFactory(nopConsumer(), statusForCreatedIndexes::get);
         IndexLifecycleManager.Metrics metrics =
@@ -115,7 +128,8 @@ public class IndexLifecycleManagerTest {
                         indexFactory,
                         Optional.of(snapshotterManager),
                         true,
-                        metrics));
+                        metrics,
+                        TEST_PRECONDITION_RETRY_DELAY));
         return new Mocks(
             replicationManager,
             replicationManagerWrapper,
@@ -721,6 +735,180 @@ public class IndexLifecycleManagerTest {
         assertEquals(IndexStatus.StatusCode.STEADY, initializedIndex.getStatus().getStatusCode());
       }
     }
+  }
+
+  @Test
+  public void startLifecycle_preconditionMet_checksOnceAndInitializes() {
+    Mocks mocks = Mocks.create(false);
+
+    mocks.indexLifecycleManager.startLifecycle(EXECUTOR, EXECUTOR, EXECUTOR);
+
+    assertTrue(waitForState(mocks.indexLifecycleManager, IndexLifecycleManager.State.RUNNING));
+    verify(mocks.indexFactory, times(1)).isReadyToInitialize(any());
+  }
+
+  @Test
+  public void startLifecycle_slowPreconditionCheck_doesNotBlockCaller() throws Exception {
+    Mocks mocks = Mocks.create(false);
+    CountDownLatch checkStarted = new CountDownLatch(1);
+    CountDownLatch releaseCheck = new CountDownLatch(1);
+    doAnswer(
+            x -> {
+              checkStarted.countDown();
+              releaseCheck.await();
+              return true;
+            })
+        .when(mocks.indexFactory)
+        .isReadyToInitialize(any());
+
+    mocks.indexLifecycleManager.startLifecycle(EXECUTOR, EXECUTOR, EXECUTOR);
+
+    assertTrue(checkStarted.await(5, TimeUnit.SECONDS));
+    assertEquals(IndexLifecycleManager.State.NOT_STARTED, mocks.indexLifecycleManager.getState());
+    releaseCheck.countDown();
+    assertTrue(waitForState(mocks.indexLifecycleManager, IndexLifecycleManager.State.RUNNING));
+  }
+
+  @Test
+  public void startLifecycle_preconditionUnmet_retriesUntilMetThenInitializes() throws Exception {
+    Mocks mocks = Mocks.create(false, customVectorEngineIndexGeneration());
+    AtomicBoolean ready = new AtomicBoolean(false);
+    doAnswer(x -> ready.get()).when(mocks.indexFactory).isReadyToInitialize(any());
+
+    mocks.indexLifecycleManager.startLifecycle(EXECUTOR, EXECUTOR, EXECUTOR);
+
+    verify(mocks.indexFactory, timeout(5000).atLeast(3)).isReadyToInitialize(any());
+    assertEquals(IndexLifecycleManager.State.NOT_STARTED, mocks.indexLifecycleManager.getState());
+    verify(mocks.indexFactory, never()).getInitializedIndex(any(), any(), any());
+
+    ready.set(true);
+
+    assertTrue(waitForState(mocks.indexLifecycleManager, IndexLifecycleManager.State.RUNNING));
+    verify(mocks.replicationManager).add(mocks.indexGeneration);
+  }
+
+  @Test
+  public void startLifecycle_preconditionCheckThrows_retries() throws Exception {
+    Mocks mocks = Mocks.create(false, customVectorEngineIndexGeneration());
+    doThrow(new RuntimeException("transient"))
+        .doReturn(true)
+        .when(mocks.indexFactory)
+        .isReadyToInitialize(any());
+
+    mocks.indexLifecycleManager.startLifecycle(EXECUTOR, EXECUTOR, EXECUTOR);
+
+    assertTrue(waitForState(mocks.indexLifecycleManager, IndexLifecycleManager.State.RUNNING));
+    verify(mocks.indexFactory, times(2)).isReadyToInitialize(any());
+  }
+
+  @Test
+  public void startLifecycle_preconditionCheckThrowsError_retries() throws Exception {
+    Mocks mocks = Mocks.create(false, customVectorEngineIndexGeneration());
+    doThrow(new LinkageError("transient"))
+        .doReturn(true)
+        .when(mocks.indexFactory)
+        .isReadyToInitialize(any());
+
+    mocks.indexLifecycleManager.startLifecycle(EXECUTOR, EXECUTOR, EXECUTOR);
+
+    assertTrue(waitForState(mocks.indexLifecycleManager, IndexLifecycleManager.State.RUNNING));
+    verify(mocks.indexFactory, times(2)).isReadyToInitialize(any());
+  }
+
+  @Test
+  public void startLifecycle_preconditionUnmet_doesNotBlockOtherIndexes() throws Exception {
+    ExecutorService singleThreadExecutor = Executors.newSingleThreadExecutor();
+    Mocks waiting = Mocks.create(false, customVectorEngineIndexGeneration());
+    doReturn(false).when(waiting.indexFactory).isReadyToInitialize(any());
+    Mocks other = Mocks.create(false);
+
+    try {
+      waiting.indexLifecycleManager.startLifecycle(
+          singleThreadExecutor, singleThreadExecutor, singleThreadExecutor);
+      verify(waiting.indexFactory, timeout(5000).atLeastOnce()).isReadyToInitialize(any());
+      other.indexLifecycleManager.startLifecycle(
+          singleThreadExecutor, singleThreadExecutor, singleThreadExecutor);
+
+      assertTrue(waitForState(other.indexLifecycleManager, IndexLifecycleManager.State.RUNNING));
+      assertEquals(
+          IndexLifecycleManager.State.NOT_STARTED, waiting.indexLifecycleManager.getState());
+    } finally {
+      singleThreadExecutor.shutdownNow();
+    }
+  }
+
+  @Test
+  public void drop_duringPreconditionCheckThatPasses_neverInitializes() throws Exception {
+    ExecutorService initExecutor = Executors.newSingleThreadExecutor();
+    Mocks mocks = Mocks.create(false, customVectorEngineIndexGeneration());
+    CountDownLatch dropped = new CountDownLatch(1);
+    doReturn(false)
+        .doAnswer(
+            x -> {
+              mocks.indexLifecycleManager.drop();
+              dropped.countDown();
+              return true;
+            })
+        .when(mocks.indexFactory)
+        .isReadyToInitialize(any());
+
+    try {
+      mocks.indexLifecycleManager.startLifecycle(initExecutor, EXECUTOR, EXECUTOR);
+      assertTrue(dropped.await(5, TimeUnit.SECONDS));
+      awaitTasksEnqueuedByCurrentTask(initExecutor);
+
+      verify(mocks.indexFactory, never()).getInitializedIndex(any(), any(), any());
+      assertEquals(IndexLifecycleManager.State.DROPPED, mocks.indexLifecycleManager.getState());
+      verify(mocks.replicationManager, never()).add(any());
+      verify(mocks.replicationManager).dropIndex(mocks.indexGeneration.getGenerationId());
+    } finally {
+      initExecutor.shutdownNow();
+    }
+  }
+
+  @Test
+  public void shutdown_duringPreconditionCheckThatPasses_neverInitializes() throws Exception {
+    ExecutorService initExecutor = Executors.newSingleThreadExecutor();
+    Mocks mocks = Mocks.create(false, customVectorEngineIndexGeneration());
+    CountDownLatch shutDown = new CountDownLatch(1);
+    doReturn(false)
+        .doAnswer(
+            x -> {
+              mocks.indexLifecycleManager.shutdown();
+              shutDown.countDown();
+              return true;
+            })
+        .when(mocks.indexFactory)
+        .isReadyToInitialize(any());
+
+    try {
+      mocks.indexLifecycleManager.startLifecycle(initExecutor, EXECUTOR, EXECUTOR);
+      assertTrue(shutDown.await(5, TimeUnit.SECONDS));
+      awaitTasksEnqueuedByCurrentTask(initExecutor);
+
+      verify(mocks.indexFactory, never()).getInitializedIndex(any(), any(), any());
+      assertEquals(IndexLifecycleManager.State.SHUTDOWN, mocks.indexLifecycleManager.getState());
+      verify(mocks.replicationManager, never()).add(any());
+    } finally {
+      initExecutor.shutdownNow();
+    }
+  }
+
+  /**
+   * Waits for the task running on single-threaded {@code executor} to finish, then for any task it
+   * enqueued before finishing.
+   */
+  private static void awaitTasksEnqueuedByCurrentTask(ExecutorService executor) throws Exception {
+    executor.submit(() -> {}).get(5, TimeUnit.SECONDS);
+    executor.submit(() -> {}).get(5, TimeUnit.SECONDS);
+  }
+
+  private static IndexGeneration customVectorEngineIndexGeneration() throws Exception {
+    return mockIndexGeneration(
+        VectorIndexDefinitionBuilder.builder()
+            .indexId(new ObjectId())
+            .withCustomEngineVectorField("vector", 3)
+            .build());
   }
 
   // Wait up to 1 minute for the actual state to match the desired state.

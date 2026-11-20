@@ -1,7 +1,6 @@
 package com.xgen.mongot.lifecycle;
 
 import static com.xgen.testing.mongot.mock.index.IndexGeneration.mockIndexGeneration;
-import static com.xgen.testing.mongot.mock.index.IndexGeneration.uniqueMockGenerationDefinition;
 import static com.xgen.testing.mongot.mock.index.SearchIndex.MOCK_INDEX_GENERATION_ID;
 import static org.junit.Assert.assertEquals;
 import static org.junit.Assert.assertFalse;
@@ -196,45 +195,6 @@ public class DefaultLifecycleManagerTest {
     future.get();
     verify(mocks.lifecycleManager.getReplicationManager()).dropIndex(generationId);
     verify(mocks.snapshotterManager).drop(generationId);
-  }
-
-  @Test
-  public void contains_falseBeforeAdd_trueAfter_falseAfterDrop() throws Exception {
-    Mocks mocks = Mocks.create();
-    IndexGeneration generation = mockIndexGeneration(new ObjectId());
-    GenerationId generationId = generation.getGenerationId();
-
-    assertFalse(mocks.lifecycleManager.contains(generationId));
-
-    mocks.lifecycleManager.add(generation);
-    assertTrue(mocks.lifecycleManager.contains(generationId));
-
-    mocks.lifecycleManager.dropIndex(generationId).get();
-    assertFalse(mocks.lifecycleManager.contains(generationId));
-  }
-
-  @Test
-  public void contains_autoEmbeddingGeneration_resolvesViaDerivedGenerationId() {
-    Mocks mocks = Mocks.create();
-
-    IndexGeneration derived = mockIndexGeneration(uniqueMockGenerationDefinition());
-    GenerationId derivedId = derived.getGenerationId();
-    GenerationId rawId = GenerationIdBuilder.create();
-    assertNotEquals(rawId, derivedId);
-
-    var autoEmbedding =
-        mock(com.xgen.mongot.index.autoembedding.AutoEmbeddingIndexGeneration.class);
-    when(autoEmbedding.getType())
-        .thenReturn(com.xgen.mongot.index.definition.IndexDefinitionGeneration.Type.AUTO_EMBEDDING);
-    when(autoEmbedding.getDerivedIndexGeneration()).thenReturn(derived);
-    when(autoEmbedding.getGenerationId()).thenReturn(rawId);
-    when(autoEmbedding.getIndex()).thenReturn(derived.getIndex());
-    when(autoEmbedding.getDefinitionGeneration()).thenReturn(derived.getDefinitionGeneration());
-
-    mocks.lifecycleManager.add(autoEmbedding);
-
-    assertTrue(mocks.lifecycleManager.contains(derivedId));
-    assertFalse(mocks.lifecycleManager.contains(rawId));
   }
 
   @Test

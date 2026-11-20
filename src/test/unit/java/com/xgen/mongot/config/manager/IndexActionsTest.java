@@ -8,6 +8,7 @@ import static org.mockito.Mockito.doReturn;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.timeout;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -423,26 +424,9 @@ public class IndexActionsTest {
   }
 
   @Test
-  public void testCustomVectorEngineIndexLeftUninitialized() throws Exception {
+  public void testCustomVectorEngineIndexUnready_isEnqueuedButNotInitialized() throws Exception {
     var definitionGeneration = mockCustomVectorEngineDefinitionGeneration();
-    // Mockito stubs default to false for boolean methods, so isReadyToInitialize is unready.
-
-    this.actions.addNewIndexes(List.of(definitionGeneration));
-
-    // The index stays in the catalog while its initialization prerequisites are unavailable...
-    Assert.assertTrue(
-        this.mocks
-            .indexCatalog
-            .getIndexById(definitionGeneration.getIndexDefinition().getIndexId())
-            .isPresent());
-    // ...but it is not enqueued for initialization until it is ready.
-    verify(this.mocks.lifecycleManager, never()).add(any());
-  }
-
-  @Test
-  public void testCustomVectorEngineIndexReady_isEnqueued() throws Exception {
-    var definitionGeneration = mockCustomVectorEngineDefinitionGeneration();
-    when(this.mocks.indexFactory.isReadyToInitialize(any())).thenReturn(true);
+    when(this.mocks.indexFactory.isReadyToInitialize(any())).thenReturn(false);
 
     this.actions.addNewIndexes(List.of(definitionGeneration));
 
@@ -451,31 +435,28 @@ public class IndexActionsTest {
             .indexCatalog
             .getIndexById(definitionGeneration.getIndexDefinition().getIndexId())
             .isPresent());
+    // The lifecycle manager owns the index and waits for its initialization prerequisites.
     verify(this.mocks.lifecycleManager).add(any());
+    verify(this.mocks.indexFactory, timeout(5000).atLeastOnce()).isReadyToInitialize(any());
+    verify(this.mocks.indexFactory, never()).getInitializedIndex(any(), any(), any());
   }
 
   @Test
-  public void testCustomVectorEngineStagedIndexLeftUninitialized() throws Exception {
-    var definitionGeneration = mockCustomVectorEngineDefinitionGeneration();
-    this.actions.addNewIndexes(List.of(definitionGeneration));
-    this.mocks.clearInvocations();
-
-    var stagedDefinitionGeneration =
-        definitionGeneration.incrementUser(definitionGeneration.getIndexDefinition());
-    this.actions.addStagedIndex(stagedDefinitionGeneration);
-
-    Assert.assertTrue(
-        this.mocks
-            .staged
-            .getIndex(definitionGeneration.getIndexDefinition().getIndexId())
-            .isPresent());
-    verify(this.mocks.lifecycleManager, never()).add(any());
-  }
-
-  @Test
-  public void testCustomVectorEngineStagedIndexReady_isEnqueued() throws Exception {
+  public void testCustomVectorEngineIndexReady_isInitialized() throws Exception {
     var definitionGeneration = mockCustomVectorEngineDefinitionGeneration();
     when(this.mocks.indexFactory.isReadyToInitialize(any())).thenReturn(true);
+
+    this.actions.addNewIndexes(List.of(definitionGeneration));
+
+    verify(this.mocks.lifecycleManager).add(any());
+    this.mocks.waitAndGetInitializedIndex(definitionGeneration.getGenerationId());
+  }
+
+  @Test
+  public void testCustomVectorEngineStagedIndexUnready_isEnqueuedButNotInitialized()
+      throws Exception {
+    var definitionGeneration = mockCustomVectorEngineDefinitionGeneration();
+    when(this.mocks.indexFactory.isReadyToInitialize(any())).thenReturn(false);
     this.actions.addNewIndexes(List.of(definitionGeneration));
     this.mocks.clearInvocations();
 
@@ -489,41 +470,23 @@ public class IndexActionsTest {
             .getIndex(definitionGeneration.getIndexDefinition().getIndexId())
             .isPresent());
     verify(this.mocks.lifecycleManager).add(any());
+    verify(this.mocks.indexFactory, timeout(5000).atLeastOnce()).isReadyToInitialize(any());
+    verify(this.mocks.indexFactory, never()).getInitializedIndex(any(), any(), any());
   }
 
   @Test
-  public void testCustomVectorEngineNonzeroAttempt_neverEnqueued() throws Exception {
-    var definitionGeneration = mockCustomVectorEngineDefinitionGeneration().incrementAttempt();
-    // Mirrors AtlasLuceneIndexFactory: nonzero attempts are never ready.
-    when(this.mocks.indexFactory.isReadyToInitialize(any())).thenReturn(false);
-
-    this.actions.addNewIndexes(List.of(definitionGeneration));
-
-    Assert.assertTrue(
-        this.mocks
-            .indexCatalog
-            .getIndexById(definitionGeneration.getIndexDefinition().getIndexId())
-            .isPresent());
-    verify(this.mocks.lifecycleManager, never()).add(any());
-  }
-
-  @Test
-  public void testCustomVectorEngineStagedNonzeroAttempt_neverEnqueued() throws Exception {
-    var live = mockCustomVectorEngineDefinitionGeneration();
+  public void testCustomVectorEngineStagedIndexReady_isInitialized() throws Exception {
+    var definitionGeneration = mockCustomVectorEngineDefinitionGeneration();
     when(this.mocks.indexFactory.isReadyToInitialize(any())).thenReturn(true);
-    this.actions.addNewIndexes(List.of(live));
-    // Let the live index finish initializing before stubbing the factory again: initialization
-    // calls the same mock from its own thread, and Mockito cannot stub one that is in use.
-    this.mocks.waitAndGetInitializedIndex(live.getGenerationId());
+    this.actions.addNewIndexes(List.of(definitionGeneration));
     this.mocks.clearInvocations();
 
-    var staged = live.incrementUser(live.getIndexDefinition()).incrementAttempt();
-    when(this.mocks.indexFactory.isReadyToInitialize(any())).thenReturn(false);
-    this.actions.addStagedIndex(staged);
+    var stagedDefinitionGeneration =
+        definitionGeneration.incrementUser(definitionGeneration.getIndexDefinition());
+    this.actions.addStagedIndex(stagedDefinitionGeneration);
 
-    Assert.assertTrue(
-        this.mocks.staged.getIndex(live.getIndexDefinition().getIndexId()).isPresent());
-    verify(this.mocks.lifecycleManager, never()).add(any());
+    verify(this.mocks.lifecycleManager).add(any());
+    this.mocks.waitAndGetInitializedIndex(stagedDefinitionGeneration.getGenerationId());
   }
 
   @Test

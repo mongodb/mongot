@@ -6,7 +6,6 @@ import static com.xgen.mongot.util.Check.checkState;
 
 import com.xgen.mongot.config.util.IndexDefinitions;
 import com.xgen.mongot.index.Index;
-import com.xgen.mongot.index.IndexFactory;
 import com.xgen.mongot.index.IndexGeneration;
 import com.xgen.mongot.index.IndexGenerationFactory;
 import com.xgen.mongot.index.InitializedIndex;
@@ -15,7 +14,6 @@ import com.xgen.mongot.index.autoembedding.AutoEmbeddingIndexGenerationFactory;
 import com.xgen.mongot.index.autoembedding.UnresolvedAutoEmbeddingIndex;
 import com.xgen.mongot.index.definition.IndexDefinition;
 import com.xgen.mongot.index.definition.IndexDefinitionGeneration;
-import com.xgen.mongot.index.definition.VectorIndexDefinition;
 import com.xgen.mongot.index.version.GenerationId;
 import com.xgen.mongot.util.Check;
 import com.xgen.mongot.util.Crash;
@@ -132,16 +130,6 @@ public class IndexActions {
       return;
     }
 
-    if (deferInitializationUntilReady(this.configState.indexFactory, indexGeneration)) {
-      // Keep the index in the catalog while its initialization prerequisites are unavailable. A
-      // later promotion sweep enqueues it once ready.
-      LOG.atInfo()
-          .addKeyValue("indexId", generationId.indexId)
-          .addKeyValue("generationId", generationId)
-          .log("Leaving custom vector engine index uninitialized; waiting for prerequisites");
-      return;
-    }
-
     if (this.withReplication) {
       this.configState.getLifecycleManager().add(indexGeneration);
     }
@@ -182,22 +170,6 @@ public class IndexActions {
       return;
     }
     this.configState.initializedIndexCatalog.addIndex(reconstructed.get());
-  }
-
-  /**
-   * Whether initialization of {@code indexGeneration} should be deferred because it is a custom
-   * vector engine index that is not yet ready to initialize.
-   *
-   * <p>When {@code true}, callers must skip {@link com.xgen.mongot.lifecycle.LifecycleManager#add}
-   * and leave the index in the catalog (reported as {@code NOT_STARTED}). A promotion sweep
-   * enqueues it once {@link IndexFactory#isReadyToInitialize} returns true. Availability of custom
-   * vector engine indexes is controlled externally, so no mongot feature flag is consulted here.
-   */
-  static boolean deferInitializationUntilReady(
-      IndexFactory indexFactory, IndexGeneration indexGeneration) {
-    return indexGeneration.getDefinition() instanceof VectorIndexDefinition vectorDefinition
-        && vectorDefinition.isCustomVectorEngineIndex()
-        && !indexFactory.isReadyToInitialize(indexGeneration.getDefinitionGeneration());
   }
 
   void addStagedIndexes(List<IndexDefinitionGeneration> definitions)
@@ -243,16 +215,6 @@ public class IndexActions {
                 "Unable to create auto-embedding stage index, "
                     + "Skips replication for this definition at this time.");
       }
-      return;
-    }
-    if (deferInitializationUntilReady(this.configState.indexFactory, indexGeneration)) {
-      // See addIndex: staged custom vector engine indexes use the same readiness gate.
-      LOG.atInfo()
-          .addKeyValue("indexId", generationId.indexId)
-          .addKeyValue("generationId", generationId)
-          .log(
-              "Leaving custom vector engine staged index uninitialized; waiting for"
-                  + " prerequisites");
       return;
     }
     if (this.withReplication) {

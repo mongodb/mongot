@@ -1,6 +1,8 @@
 package com.xgen.mongot.lifecycle;
 
 import com.google.common.annotations.VisibleForTesting;
+import com.google.common.flogger.FluentLogger;
+import com.google.errorprone.annotations.Var;
 import com.google.errorprone.annotations.concurrent.GuardedBy;
 import com.xgen.mongot.blobstore.BlobstoreException;
 import com.xgen.mongot.catalog.InitializedIndexCatalog;
@@ -21,6 +23,7 @@ import java.time.Duration;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.Executor;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 import org.slf4j.LoggerFactory;
 
@@ -29,6 +32,11 @@ import org.slf4j.LoggerFactory;
  * index generation. An index lifecycle can be in the following states:
  *
  * <p>1. NOT_STARTED -> DOWNLOADING (optional) -> INITIALIZED
+ *
+ * <p>Initialization begins only once the index's initialization prerequisites are met (see {@link
+ * IndexFactory#isReadyToInitialize}). The first check runs on the initialization executor when the
+ * lifecycle starts; until it passes the index stays NOT_STARTED and the check is retried
+ * periodically on the initialization executor without occupying it.
  *
  * <p>2. INITIALIZED -> RUNNING
  *
@@ -41,7 +49,9 @@ import org.slf4j.LoggerFactory;
  */
 public class IndexLifecycleManager {
   private static final org.slf4j.Logger LOG = LoggerFactory.getLogger(IndexLifecycleManager.class);
+  private static final FluentLogger FLOGGER = FluentLogger.forEnclosingClass();
   private static final String INITIALIZATION_FAILED_PREFIX = "Initialization failed: ";
+  private static final Duration PRECONDITION_RETRY_DELAY = Duration.ofSeconds(5);
 
   enum State {
     NOT_STARTED,
@@ -67,6 +77,10 @@ public class IndexLifecycleManager {
 
   private final InitializedIndexCatalog initializedIndexCatalog;
   private final Metrics metrics;
+  private final Duration preconditionRetryDelay;
+
+  /** Completes once the initialization prerequisites are met. */
+  private final CompletableFuture<Void> preconditionReadyFuture;
 
   @GuardedBy("this")
   private CompletableFuture<Void> initFuture;
@@ -117,7 +131,8 @@ public class IndexLifecycleManager {
       IndexFactory indexFactory,
       Optional<? extends BlobstoreSnapshotterManager> snapshotterManager,
       boolean blobstoreDownloadsEnabled,
-      Metrics metrics) {
+      Metrics metrics,
+      Duration preconditionRetryDelay) {
     this.replicationManagerWrapper = replicationManagerWrapper;
     this.indexGeneration = indexGeneration;
     this.snapshotterManager = snapshotterManager;
@@ -126,6 +141,8 @@ public class IndexLifecycleManager {
     this.indexFactory = indexFactory;
     this.metrics = metrics;
     this.blobstoreDownloadsEnabled = blobstoreDownloadsEnabled;
+    this.preconditionRetryDelay = preconditionRetryDelay;
+    this.preconditionReadyFuture = new CompletableFuture<>();
     this.initFuture = FutureUtils.COMPLETED_FUTURE;
   }
 
@@ -147,7 +164,8 @@ public class IndexLifecycleManager {
             indexFactory,
             snapshotterManager,
             snapshotterManager.isPresent() && snapshotterManager.get().areDownloadsEnabled(),
-            metrics);
+            metrics,
+            PRECONDITION_RETRY_DELAY);
     indexLifecycleManager.startLifecycle(
         initializationExecutor, replicationExecutor, blobstoreExecutor);
     return indexLifecycleManager;
@@ -155,9 +173,54 @@ public class IndexLifecycleManager {
 
   public synchronized void startLifecycle(
       Executor initializationExecutor, Executor replicationExecutor, Executor blobstoreExecutor) {
-    this.initFuture = CompletableFuture.runAsync(this::initialize, initializationExecutor);
+    this.initFuture =
+        this.preconditionReadyFuture.thenRunAsync(this::initialize, initializationExecutor);
     this.initFuture.thenRunAsync(this::startReplication, replicationExecutor);
     this.initFuture.thenRunAsync(this::scheduleUpload, blobstoreExecutor);
+    // isReadyToInitialize may be slow (e.g. filesystem checks), and the caller may be the conf call
+    // thread holding the config manager lock, so even the first check runs off the caller's thread.
+    initializationExecutor.execute(() -> runPreconditionCheckLoop(initializationExecutor, false));
+  }
+
+  /**
+   * Completes {@link #preconditionReadyFuture} once the initialization prerequisites are met,
+   * otherwise reschedules itself after {@link #preconditionRetryDelay}. Stops once the index is
+   * shut down or dropped.
+   */
+  private void runPreconditionCheckLoop(Executor executor, boolean waiting) {
+    if (this.state == State.SHUTDOWN || this.state == State.DROPPED) {
+      return;
+    }
+    GenerationId generationId = this.indexGeneration.getGenerationId();
+    @Var boolean ready = false;
+    try {
+      ready = this.indexFactory.isReadyToInitialize(this.indexGeneration.getDefinitionGeneration());
+    } catch (Throwable e) {
+      FLOGGER.atWarning().withCause(e).atMostEvery(5, TimeUnit.MINUTES).log(
+          "Failed to check index initialization prerequisites; will retry. indexId=%s"
+              + " generationId=%s",
+          generationId.indexId, generationId);
+    }
+    if (ready) {
+      if (waiting) {
+        LOG.atInfo()
+            .addKeyValue("indexId", generationId.indexId)
+            .addKeyValue("generationId", generationId)
+            .log("Index initialization prerequisites are met; initializing");
+      }
+      this.preconditionReadyFuture.complete(null);
+      return;
+    }
+    if (!waiting) {
+      LOG.atInfo()
+          .addKeyValue("indexId", generationId.indexId)
+          .addKeyValue("generationId", generationId)
+          .addKeyValue("retryDelay", this.preconditionRetryDelay)
+          .log("Index initialization prerequisites are not met; waiting");
+    }
+    CompletableFuture.delayedExecutor(
+            this.preconditionRetryDelay.toMillis(), TimeUnit.MILLISECONDS, executor)
+        .execute(() -> runPreconditionCheckLoop(executor, true));
   }
 
   /**
