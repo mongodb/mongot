@@ -718,6 +718,15 @@ public class ReplicationIndexManager implements IndexManager {
     // synchronized, it holds the manager's monitor for that whole duration
     // -- e.g. shutdown() will block until the merge finishes.
     maybeForceMergeAfterInitialSync();
+
+    // Refresh the index size before the index becomes queryable, so it doesn't report 0 bytes.
+    // Best-effort: catch everything so a failure here can never block resuming steady state.
+    try {
+      this.index.refreshAndGetIndexSize();
+    } catch (Exception e) {
+      this.logger.warn("Failed to refresh index size after initial sync", e);
+    }
+
     resumeSteadyState(resumeInfo);
     return null;
   }

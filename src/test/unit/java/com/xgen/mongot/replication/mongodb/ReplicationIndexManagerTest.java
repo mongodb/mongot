@@ -805,6 +805,17 @@ public class ReplicationIndexManagerTest {
   }
 
   @Test
+  public void testIndexSizeRefreshedBeforeSteadyStatusAfterInitialSync() throws Exception {
+    try (Mocks mocks = Mocks.successfulInitialSync()) {
+      InOrder inOrder = Mockito.inOrder(mocks.index);
+      inOrder.verify(mocks.index, timeout(1000)).refreshAndGetIndexSize();
+      inOrder
+          .verify(mocks.index, timeout(1000))
+          .setStatus(indexStatusWithCode(IndexStatus.StatusCode.STEADY));
+    }
+  }
+
+  @Test
   public void testNoForceMergeAfterInitialSyncWhenPropertyUnset() throws Exception {
     try (Mocks mocks = Mocks.successfulInitialSync()) {
       IndexWriter writer = mocks.index.getWriter();
