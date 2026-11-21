@@ -15,7 +15,7 @@ public class HeapLimitTrackerTest {
 
   private final SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
   private final CircuitBreakerMetrics metrics = new CircuitBreakerMetrics(this.meterRegistry);
-  private final AtomicLong total = this.metrics.totalReservedBytes();
+  private final AtomicLong total = this.metrics.getTotalReservedBytes();
 
   private HeapLimitTracker tracker(long seedUntrackedBytes) {
     return new HeapLimitTracker(100 * MIB, 0.0, this.total, this.metrics, seedUntrackedBytes);
@@ -63,11 +63,11 @@ public class HeapLimitTrackerTest {
     HeapLimitTracker tracker = tracker(0);
     tracker.updateLimitFromGc(10 * MIB);
 
-    assertThat(tracker.tryClaimCancellationForCurrentGc()).isTrue();
-    assertThat(tracker.tryClaimCancellationForCurrentGc()).isFalse();
+    assertThat(tracker.tryClaimCancellationForCurrentGc(false)).isTrue();
+    assertThat(tracker.tryClaimCancellationForCurrentGc(false)).isFalse();
 
     tracker.updateLimitFromGc(10 * MIB);
-    assertThat(tracker.tryClaimCancellationForCurrentGc()).isTrue();
+    assertThat(tracker.tryClaimCancellationForCurrentGc(false)).isTrue();
   }
 
   @Test

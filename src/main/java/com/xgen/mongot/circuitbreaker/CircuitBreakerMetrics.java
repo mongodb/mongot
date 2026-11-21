@@ -2,6 +2,7 @@ package com.xgen.mongot.circuitbreaker;
 
 import com.xgen.mongot.metrics.MetricsFactory;
 import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.DistributionSummary;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -13,14 +14,35 @@ import java.util.concurrent.atomic.AtomicLong;
  */
 public final class CircuitBreakerMetrics {
 
+  /** Bytes in one mebibyte (MiB), 1,048,576. */
+  private static final double BYTES_PER_MIB = 1024 * 1024;
+
+  /** Histogram buckets for query sizes, from 1 MiB to 1 GiB. */
+  private static final double[] SIZE_BUCKETS = {
+    BYTES_PER_MIB,
+    4 * BYTES_PER_MIB,
+    16 * BYTES_PER_MIB,
+    64 * BYTES_PER_MIB,
+    256 * BYTES_PER_MIB,
+    1024 * BYTES_PER_MIB
+  };
+
   private final AtomicLong totalReservedBytes;
   private final Counter refused;
-  private final Counter wouldHaveRefused;
   private final Counter cancelled;
-  private final Counter wouldHaveCancelled;
+
+  /**
+   * Bytes the query asked for when shadow mode would have refused it, and bytes it held when shadow
+   * mode would have cancelled it. Shows how large the affected queries are across nodes; the count
+   * of each summary is the number of would-have events.
+   */
+  private final DistributionSummary wouldHaveRefusedBytes;
+
+  private final DistributionSummary wouldHaveCancelledBytes;
   private final Counter breakerErrors;
   private final Counter reservedBytesCorrected;
   private final AtomicLong inFlightQueries;
+  private final AtomicLong trackedCursors;
   private final AtomicLong untrackedBytes;
   private final AtomicLong effectiveLimitBytes;
   private final AtomicLong untrackedHeapSampleCount;
@@ -29,41 +51,52 @@ public final class CircuitBreakerMetrics {
     MetricsFactory factory = new MetricsFactory("circuitBreaker", meterRegistry);
     this.totalReservedBytes = factory.numGauge("totalReservedBytes");
     this.inFlightQueries = factory.numGauge("inFlightQueries");
+    this.trackedCursors = factory.numGauge("trackedCursors");
     this.untrackedBytes = factory.numGauge("untrackedBytes");
     this.effectiveLimitBytes = factory.numGauge("effectiveLimitBytes");
     this.untrackedHeapSampleCount = factory.numGauge("untrackedHeapSampleCount");
     this.refused = factory.counter("refused");
-    this.wouldHaveRefused = factory.counter("wouldHaveRefused");
     this.cancelled = factory.counter("cancelled");
-    this.wouldHaveCancelled = factory.counter("wouldHaveCancelled");
+    this.wouldHaveRefusedBytes = factory.histogram("wouldHaveRefusedBytes", SIZE_BUCKETS);
+    this.wouldHaveCancelledBytes = factory.histogram("wouldHaveCancelledBytes", SIZE_BUCKETS);
     this.breakerErrors = factory.counter("breakerErrors");
     this.reservedBytesCorrected = factory.counter("reservedBytesCorrected");
   }
 
   /** The node-wide total of reserved bytes, which the registry reads and writes in place. */
-  AtomicLong totalReservedBytes() {
+  AtomicLong getTotalReservedBytes() {
     return this.totalReservedBytes;
   }
 
   /** The count of registered running queries, which the registry keeps current. */
-  AtomicLong inFlightQueries() {
+  AtomicLong getInFlightQueries() {
     return this.inFlightQueries;
+  }
+
+  /** The count of cursors mapped to a running query, which the registry keeps current. */
+  AtomicLong getTrackedCursors() {
+    return this.trackedCursors;
+  }
+
+  /** The last untracked heap sample, for logs. */
+  long getUntrackedBytes() {
+    return this.untrackedBytes.get();
   }
 
   void recordRefused() {
     this.refused.increment();
   }
 
-  void recordWouldHaveRefused() {
-    this.wouldHaveRefused.increment();
+  void recordWouldHaveRefused(long bytes) {
+    this.wouldHaveRefusedBytes.record(bytes);
   }
 
   void recordCancelled() {
     this.cancelled.increment();
   }
 
-  void recordWouldHaveCancelled() {
-    this.wouldHaveCancelled.increment();
+  void recordWouldHaveCancelled(long bytes) {
+    this.wouldHaveCancelledBytes.record(bytes);
   }
 
   void recordBreakerError() {

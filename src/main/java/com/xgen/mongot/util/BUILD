@@ -26,6 +26,7 @@ java_library(
         "FunctionalUtils.java",
         "FutureUtils.java",
         "GlobalMetricFactory.java",
+        "HeapLimitExceededException.java",
         "HostnameUtils.java",
         "LazyTransformationList.java",
         "LoggableException.java",

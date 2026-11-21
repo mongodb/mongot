@@ -34,6 +34,7 @@ java_test_suite(
         "AvgAggregationResultTest.java",
         "BoundaryAggregationTest.java",
         "BoundaryEncoderTest.java",
+        "BucketSizeEstimateTest.java",
         "BucketStoreTest.java",
         "CountAccumulatorTest.java",
         "DocValuesFieldReaderTest.java",
@@ -62,7 +63,9 @@ java_test_suite(
     tags = ["unit"],
     deps = [
         ":planner_test_support",  # keep
+        "//src/main/java/com/xgen/mongot/circuitbreaker",
         "//src/main/java/com/xgen/mongot/featureflag",
+        "//src/main/java/com/xgen/mongot/index",
         "//src/main/java/com/xgen/mongot/index/definition",
         "//src/main/java/com/xgen/mongot/index/lucene/explain/explainers",
         "//src/main/java/com/xgen/mongot/index/lucene/explain/information",
@@ -81,6 +84,7 @@ java_test_suite(
         "@maven//:io_opentelemetry_opentelemetry_context",
         "@maven//:junit_junit",
         "@maven//:org_apache_lucene_lucene_core",
+        "@maven//:org_apache_lucene_lucene_test_framework",
         "@maven//:org_jetbrains_annotations",
         "@maven//:org_mongodb_bson",
     ],

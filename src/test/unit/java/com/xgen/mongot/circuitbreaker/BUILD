@@ -5,7 +5,8 @@ java_test_suite(
     srcs = [
         "CircuitBreakerModeTest.java",
         "HeapLimitTrackerTest.java",
-        "QueryFootprintTest.java",
+        "SizeEstimatorTest.java",
+        "TrackedQueryTest.java",
     ],
     tags = ["unit"],
     deps = [

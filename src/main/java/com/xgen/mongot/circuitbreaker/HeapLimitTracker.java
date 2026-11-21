@@ -63,20 +63,23 @@ public final class HeapLimitTracker {
   /**
    * The limit: the most all running queries together may reserve.
    *
-   * <p>{@code limit = maxHeap - untracked - margin}. The breaker activates when {@code
-   * totalReservedBytes} would pass it: a reservation that would cross it is refused, and once the
+   * <p>{@code limit = maxHeap - untracked - margin}. The breaker activates when {@link
+   * #totalReservedBytes} would pass it: a reservation that would cross it is refused, and once the
    * total is over it, the largest query cancels itself at its next checkpoint.
    */
   private final AtomicLong maxReservationAllowedBytes;
 
   /** One entry per GC inside the window: the untracked sample and when it was taken. */
-  private final Deque<Sample> window = new ArrayDeque<>();
+  private final Deque<UntrackedHeapSample> window;
 
   /** How many GCs have been sampled. Used to allow at most one query cancellation per GC. */
-  private final AtomicLong sampledGenerationCount = new AtomicLong();
+  private final AtomicLong sampledGenerationCount;
 
   /** The latest generation for which a cancellation has already been done. */
-  private final AtomicLong cancelClaimedGeneration = new AtomicLong(-1);
+  private final AtomicLong cancelClaimedGeneration;
+
+  /** The GC sample whose shadow mode cancellation has been counted. */
+  private final AtomicLong shadowCancelClaimedGeneration;
 
   /** The reserved total read at the previous GC sample. */
   private long reservedAtPreviousSample;
@@ -87,8 +90,6 @@ public final class HeapLimitTracker {
           .filter(pool -> pool.getType() == MemoryType.HEAP)
           .map(MemoryPoolMXBean::getName)
           .collect(Collectors.toUnmodifiableSet());
-
-  private record Sample(long untrackedBytes, long atMs) {}
 
   /**
    * Seeds untracked heap from the heap in use now, then listens for GCs. The listener is installed
@@ -122,6 +123,10 @@ public final class HeapLimitTracker {
     this.marginBytes = Math.round(marginFraction * maxHeapBytes);
     this.totalReservedBytes = totalReservedBytes;
     this.metrics = metrics;
+    this.window = new ArrayDeque<>();
+    this.sampledGenerationCount = new AtomicLong();
+    this.cancelClaimedGeneration = new AtomicLong(-1);
+    this.shadowCancelClaimedGeneration = new AtomicLong(-1);
     // Until the first GC, all heap in use counts as untracked: no query has reserved anything yet,
     // and the reading includes garbage, which overstates untracked heap and lowers the limit.
     // The first GC sample replaces this estimate.
@@ -140,21 +145,23 @@ public final class HeapLimitTracker {
 
   /**
    * Returns true for the first caller since the last GC, allowing it to cancel one query, and false
-   * for every caller after that until the next GC.
+   * for every caller after that until the next GC. Shadow mode has its own slot, so counting a
+   * would-have cancellation never uses up the slot an enforcing query needs.
    *
-   * <p>Untracked heap growth can push running queries over the {@code
-   * HeapLimitTracker.maxReservationAllowedBytes} without them allocating anything. Cancelling one
-   * query per GC stops checkpoints from cancelling queries one after another until the next GC
-   * recomputes the {@code HeapLimitTracker.maxReservationAllowedBytes}.
+   * <p>Untracked heap growth can push running queries over the {@link #maxReservationAllowedBytes}
+   * without them allocating anything. Cancelling one query per GC stops checkpoints from cancelling
+   * queries one after another until the next GC recomputes the {@link #maxReservationAllowedBytes}.
    */
-  boolean tryClaimCancellationForCurrentGc() {
+  boolean tryClaimCancellationForCurrentGc(boolean shadow) {
+    AtomicLong claimedGeneration =
+        shadow ? this.shadowCancelClaimedGeneration : this.cancelClaimedGeneration;
     long generation = this.sampledGenerationCount.get();
-    long claimed = this.cancelClaimedGeneration.get();
+    long claimed = claimedGeneration.get();
     // >= so a caller holding a stale generation cannot move the claim backward.
     if (claimed >= generation) {
       return false;
     }
-    return this.cancelClaimedGeneration.compareAndSet(claimed, generation);
+    return claimedGeneration.compareAndSet(claimed, generation);
   }
 
   private long computeMaxReservationAllowedBytes(long untrackedBytes) {
@@ -185,12 +192,15 @@ public final class HeapLimitTracker {
       return;
     }
     GarbageCollectionNotificationInfo info = GarbageCollectionNotificationInfo.from(data);
-    updateLimitFromGc(sumHeapPoolBytes(info.getGcInfo().getMemoryUsageAfterGc(), HEAP_POOL_NAMES));
+    Map<String, MemoryUsage> poolNameToUsageAfterGc = info.getGcInfo().getMemoryUsageAfterGc();
+    long heap = sumHeapPoolBytes(poolNameToUsageAfterGc, HEAP_POOL_NAMES);
+    updateLimitFromGc(heap);
   }
 
   /** The bytes in use across heap pools only, leaving out Metaspace and the code cache. */
-  static long sumHeapPoolBytes(Map<String, MemoryUsage> usageByPool, Set<String> heapPoolNames) {
-    return usageByPool.entrySet().stream()
+  static long sumHeapPoolBytes(
+      Map<String, MemoryUsage> poolNameToUsage, Set<String> heapPoolNames) {
+    return poolNameToUsage.entrySet().stream()
         .filter(entry -> heapPoolNames.contains(entry.getKey()))
         .mapToLong(entry -> entry.getValue().getUsed())
         .sum();
@@ -202,6 +212,18 @@ public final class HeapLimitTracker {
    * now and at the previous sample is subtracted. That errs toward a lower limit, never a higher.
    */
   void updateLimitFromGc(long heapAfterGc) {
+    long untracked;
+    synchronized (this) {
+      long reservedNow = this.totalReservedBytes.get();
+      long reserved = Math.min(reservedNow, this.reservedAtPreviousSample);
+      this.reservedAtPreviousSample = reservedNow;
+      long raw = heapAfterGc - reserved;
+      untracked = Math.max(0, raw);
+    }
+    addSampleAndRecompute(untracked);
+  }
+
+  private void addSampleAndRecompute(long untracked) {
     long lowest;
     long limit;
     int samples;
@@ -209,17 +231,17 @@ public final class HeapLimitTracker {
       // Read inside the lock so samples enter the window in timestamp order; otherwise an older
       // sample appended after a newer one could never be popped from the front.
       long now = System.currentTimeMillis();
-      long reservedNow = this.totalReservedBytes.get();
-      long reserved = Math.min(reservedNow, this.reservedAtPreviousSample);
-      this.reservedAtPreviousSample = reservedNow;
-      long untracked = Math.max(0, heapAfterGc - reserved);
-      this.window.addLast(new Sample(untracked, now));
+      this.window.addLast(new UntrackedHeapSample(untracked, now));
       while (!this.window.isEmpty()
           && (now - this.window.peekFirst().atMs() > WINDOW_MS
               || this.window.size() > MAX_WINDOW_SAMPLES)) {
         this.window.removeFirst();
       }
-      lowest = this.window.stream().mapToLong(Sample::untrackedBytes).min().orElse(untracked);
+      lowest =
+          this.window.stream()
+              .mapToLong(UntrackedHeapSample::untrackedBytes)
+              .min()
+              .orElse(untracked);
       limit = computeMaxReservationAllowedBytes(lowest);
       samples = this.window.size();
       this.maxReservationAllowedBytes.set(limit);
