@@ -945,9 +945,7 @@ public class ReplicationIndexManager implements IndexManager {
                       this.index.getMetricsUpdater(),
                       resumeInfo,
                       this.removeMatchCollectionUuid,
-                      // AE indexes retain the single-reader replication path.
-                      !this.indexGeneration.getDefinition().isAutoEmbeddingIndex()
-                          && !(this.indexGeneration instanceof DerivedLocalIndexGeneration))
+                      isEligibleForParallelChangeStreamReaders())
                   .handleAsync(
                       (ignored, throwable) -> {
                         checkState(
@@ -1090,6 +1088,7 @@ public class ReplicationIndexManager implements IndexManager {
         this.logger.info(
             "Exception requiring resync occurred during steady state replication.",
             steadyStateException);
+        recordSteadyStateResync();
         enqueueInitialSync(IndexStatus.initialSync());
         return;
       }
@@ -1205,7 +1204,24 @@ public class ReplicationIndexManager implements IndexManager {
             .hasRecentUpdateToDeleteConversion(RENAME_RESYNC_LOOKBACK);
   }
 
+  /** AE indexes retain the single-reader replication path. */
+  private boolean isEligibleForParallelChangeStreamReaders() {
+    return !this.indexGeneration.getDefinition().isAutoEmbeddingIndex()
+        && !(this.indexGeneration instanceof DerivedLocalIndexGeneration);
+  }
+
+  /**
+   * Counts a steady-state resync of an index that replicates with parallel change stream readers.
+   */
+  private void recordSteadyStateResync() {
+    if (this.featureFlags.isEnabled(Feature.PARALLEL_CHANGE_STREAM_READERS)
+        && isEligibleForParallelChangeStreamReaders()) {
+      this.metricsFactory.counter("parallelChangeStreamReadersSteadyStateResyncs").increment();
+    }
+  }
+
   protected void handleSteadyStateNonInvalidatingResync(SteadyStateException steadyStateException) {
+    recordSteadyStateResync();
     this.logger.info(
         "Witnessed exception requiring a new index. "
             + "Committing and marking current index as recovering.",

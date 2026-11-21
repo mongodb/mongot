@@ -1466,6 +1466,93 @@ public class ReplicationIndexManagerTest {
   }
 
   @Test
+  public void testSteadyStateResyncCountedWithParallelReadersEnabled() throws Exception {
+    var flags = FeatureFlags.withDefaults().enable(Feature.PARALLEL_CHANGE_STREAM_READERS).build();
+    try (Mocks mocks =
+        Mocks.exceptionalSteadyState(
+            SteadyStateException.createRequiresResync(new RuntimeException("unexpected")), flags)) {
+      verify(mocks.initialSyncQueue, timeout(5000))
+          .enqueue(
+              any(),
+              eq(MOCK_INDEX_DEFINITION_GENERATION),
+              any(),
+              any(),
+              anyBoolean(),
+              anyBoolean());
+
+      assertEquals(1.0, mocks.steadyStateResyncCount(), 0.01);
+    }
+  }
+
+  @Test
+  public void testSteadyStateResyncNotCountedWithParallelReadersDisabled() throws Exception {
+    try (Mocks mocks =
+        Mocks.exceptionalSteadyState(
+            SteadyStateException.createRequiresResync(new RuntimeException("unexpected")))) {
+      verify(mocks.initialSyncQueue, timeout(5000))
+          .enqueue(
+              any(),
+              eq(MOCK_INDEX_DEFINITION_GENERATION),
+              any(),
+              any(),
+              anyBoolean(),
+              anyBoolean());
+
+      assertEquals(0.0, mocks.steadyStateResyncCount(), 0.01);
+    }
+  }
+
+  @Test
+  public void testNonInvalidatingResyncCountedWithParallelReadersEnabled() throws Exception {
+    var flags = FeatureFlags.withDefaults().enable(Feature.PARALLEL_CHANGE_STREAM_READERS).build();
+    try (Mocks mocks =
+        Mocks.exceptionalSteadyState(
+            SteadyStateException.createNonInvalidatingResync(
+                new MongoException(286, "ChangeStreamHistoryLost")),
+            flags)) {
+      verify(mocks.index, timeout(5000))
+          .setStatus(indexStatusWithCode(IndexStatus.StatusCode.RECOVERING_NON_TRANSIENT));
+
+      assertEquals(1.0, mocks.steadyStateResyncCount(), 0.01);
+    }
+  }
+
+  @Test
+  public void testRenameResyncCountedWithParallelReadersEnabled() throws Exception {
+    var flags =
+        FeatureFlags.withDefaults()
+            .enable(Feature.PARALLEL_CHANGE_STREAM_READERS)
+            .enable(Feature.RESYNC_ON_RENAME_AFTER_MISSING_FULL_DOCUMENT)
+            .build();
+    try (Mocks mocks =
+        Mocks.exceptionalSteadyStateAfterMissingFullDocument(renamedException(), flags)) {
+      verify(mocks.index, timeout(5000))
+          .setStatus(indexStatusWithCode(IndexStatus.StatusCode.RECOVERING_NON_TRANSIENT));
+
+      assertEquals(1.0, mocks.steadyStateResyncCount(), 0.01);
+    }
+  }
+
+  @Test
+  public void testSteadyStateResyncNotCountedForAutoEmbeddingIndex() throws Exception {
+    var generation =
+        mockIndexGeneration(
+            SearchIndex.mockAutoEmbeddingSearchDefinition(SearchIndex.MOCK_INDEX_ID));
+    var flags = FeatureFlags.withDefaults().enable(Feature.PARALLEL_CHANGE_STREAM_READERS).build();
+    try (Mocks mocks =
+        Mocks.steadyState(
+            generation,
+            Mocks.exceptionalSteadyStateManager(
+                SteadyStateException.createRequiresResync(new RuntimeException("unexpected"))),
+            Optional.of(flags))) {
+      verify(mocks.initialSyncQueue, timeout(5000))
+          .enqueue(any(), any(), any(), any(), anyBoolean(), anyBoolean());
+
+      assertEquals(0.0, mocks.steadyStateResyncCount(), 0.01);
+    }
+  }
+
+  @Test
   public void testOplogFalloffSteadyStateException() throws Exception {
     var causeException = new MongoException(286, "ChangeStreamHistoryLost");
     try (Mocks mocks =
@@ -2914,6 +3001,14 @@ public class ReplicationIndexManagerTest {
         com.xgen.mongot.index.IndexGeneration generation,
         Answer<CompletableFuture<Void>> steadyStateManagerAnswer)
         throws Exception {
+      return steadyState(generation, steadyStateManagerAnswer, Optional.empty());
+    }
+
+    static Mocks steadyState(
+        com.xgen.mongot.index.IndexGeneration generation,
+        Answer<CompletableFuture<Void>> steadyStateManagerAnswer,
+        Optional<FeatureFlags> featureFlags)
+        throws Exception {
       var resumeInfo =
           ChangeStreamResumeInfo.create(
               new MongoNamespace(
@@ -2930,7 +3025,7 @@ public class ReplicationIndexManagerTest {
           Optional.empty(),
           generation,
           Optional.empty(),
-          Optional.empty());
+          featureFlags);
     }
 
     static Mocks steadyState(CompletableFuture<Void> steadyStateFuture, FeatureFlags featureFlags)
@@ -3188,6 +3283,12 @@ public class ReplicationIndexManagerTest {
                   Tags.of("fromState", from.name(), "toState", to.name()))
               .count(),
           0.01);
+    }
+
+    double steadyStateResyncCount() {
+      return this.meterRegistry
+          .counter("replicationIndexManager.parallelChangeStreamReadersSteadyStateResyncs")
+          .count();
     }
 
     public <T> void assertMetric(Class<T> clazz, String type, String cause, String causeCategory) {
