@@ -474,7 +474,7 @@ public class InitialSyncQueue {
     // Callers must drop such a token (and clear the index) before resuming; see
     // ReplicationIndexManager#enqueueInitialSyncResume.
     checkState(
-        isNaturalOrderScanSupported || !resumeInfo.isBufferlessNaturalOrderInitialSyncResumeInfo(),
+        isNaturalOrderScanSupported || !resumeInfo.hasNodeLocalResumePosition(),
         "cannot resume from a natural-order scan token when natural-order scan is not supported");
     return doEnqueue(
         documentIndexer,

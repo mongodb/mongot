@@ -105,6 +105,15 @@ public class InitialSyncQueueTest {
       new BufferlessNaturalOrderInitialSyncResumeInfo(
           new BsonTimestamp(), new BsonDocument(), Optional.empty());
 
+  private static final InitialSyncResumeInfo PARALLEL_NATURAL_ORDER_INITIAL_SYNC_RESUME_INFO =
+      new BufferlessParallelNaturalOrderInitialSyncResumeInfo(
+          new BsonTimestamp(),
+          UUID.fromString("390a604a-4979-4d10-9f4f-3d2552224aee"),
+          List.of(
+              new PartitionResumeInfo(
+                  0, Optional.empty(), Optional.empty(), Optional.of(250L), false)),
+          Optional.empty());
+
   private static final DocumentIndexer DOCUMENT_INDEXER = mockDocumentIndexer();
 
   private static final String DEFAULT_MONGO_HOST_NAME = "defaultHost";
@@ -495,6 +504,27 @@ public class InitialSyncQueueTest {
                 MOCK_INDEX_DEFINITION_GENERATION,
                 () -> {},
                 NATURAL_ORDER_INITIAL_SYNC_RESUME_INFO,
+                IGNORE_METRICS,
+                false,
+                false));
+  }
+
+  @Test
+  public void
+      testBufferlessInitialSyncsQueue_RejectsParallelNaturalOrderResumeInfoWhenScanUnsupported()
+          throws Exception {
+    Mocks mocks = Mocks.create(Map.of(MOCK_INDEX_GENERATION_ID, () -> RESUME_INFO));
+
+    // A parallel token's record ids are as node-local as a sequential one's, so it is rejected on
+    // the same grounds. Without that the partitions would be handed to an _id-order scan.
+    assertThrows(
+        IllegalStateException.class,
+        () ->
+            mocks.initialSyncQueue.enqueueResume(
+                DOCUMENT_INDEXER,
+                MOCK_INDEX_DEFINITION_GENERATION,
+                () -> {},
+                PARALLEL_NATURAL_ORDER_INITIAL_SYNC_RESUME_INFO,
                 IGNORE_METRICS,
                 false,
                 false));

@@ -69,12 +69,14 @@ import com.xgen.mongot.replication.mongodb.ReplicationIndexManager.FailedIndexAc
 import com.xgen.mongot.replication.mongodb.common.AutoEmbeddingCommitMetadata;
 import com.xgen.mongot.replication.mongodb.common.BufferlessIdOrderInitialSyncResumeInfo;
 import com.xgen.mongot.replication.mongodb.common.BufferlessNaturalOrderInitialSyncResumeInfo;
+import com.xgen.mongot.replication.mongodb.common.BufferlessParallelNaturalOrderInitialSyncResumeInfo;
 import com.xgen.mongot.replication.mongodb.common.ChangeStreamResumeInfo;
 import com.xgen.mongot.replication.mongodb.common.DocumentIndexer;
 import com.xgen.mongot.replication.mongodb.common.IndexCommitUserData;
 import com.xgen.mongot.replication.mongodb.common.IndexStateInfo;
 import com.xgen.mongot.replication.mongodb.common.InitialSyncException;
 import com.xgen.mongot.replication.mongodb.common.InitialSyncResumeInfo;
+import com.xgen.mongot.replication.mongodb.common.PartitionResumeInfo;
 import com.xgen.mongot.replication.mongodb.common.PauseInitialSyncException;
 import com.xgen.mongot.replication.mongodb.common.PeriodicIndexCommitter;
 import com.xgen.mongot.replication.mongodb.common.SteadyStateException;
@@ -105,6 +107,7 @@ import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -212,6 +215,32 @@ public class ReplicationIndexManagerTest {
     // initial sync path, which clears the index.
     try (Mocks mocks =
         Mocks.initialSyncResumeCurrentIndexVersion(Mocks.NATURAL_ORDER_INITIAL_SYNC_RESUME_INFO)) {
+      verify(mocks.initialSyncQueue, timeout(1000))
+          .enqueue(
+              any(),
+              eq(MOCK_INDEX_DEFINITION_GENERATION),
+              any(),
+              any(),
+              anyBoolean(),
+              anyBoolean());
+
+      verify(mocks.documentIndexer, timeout(1000)).clearIndex(any());
+      verify(mocks.initialSyncQueue, never())
+          .enqueueResume(any(), any(), any(), any(), any(), anyBoolean(), anyBoolean());
+    }
+  }
+
+  /**
+   * A parallel token's record ids are node-local in exactly the same way, so it has to be dropped
+   * on the same terms. This is the likeliest way to meet one: an FCIS restore copies the commit
+   * user data of an index that was still mid-initial-sync on another host.
+   */
+  @Test
+  public void testInitialSyncResumeClearsIndexWhenParallelNaturalOrderScanNoLongerSupported()
+      throws Exception {
+    try (Mocks mocks =
+        Mocks.initialSyncResumeCurrentIndexVersion(
+            Mocks.PARALLEL_NATURAL_ORDER_INITIAL_SYNC_RESUME_INFO)) {
       verify(mocks.initialSyncQueue, timeout(1000))
           .enqueue(
               any(),
@@ -2597,6 +2626,17 @@ public class ReplicationIndexManagerTest {
     static final InitialSyncResumeInfo NATURAL_ORDER_INITIAL_SYNC_RESUME_INFO =
         new BufferlessNaturalOrderInitialSyncResumeInfo(
             new BsonTimestamp(0, 0), new BsonDocument(), Optional.empty());
+
+    // The parallel counterpart, which an FCIS restore can just as easily deliver: snapshots are
+    // uploaded for indexes that are still mid-initial-sync.
+    static final InitialSyncResumeInfo PARALLEL_NATURAL_ORDER_INITIAL_SYNC_RESUME_INFO =
+        new BufferlessParallelNaturalOrderInitialSyncResumeInfo(
+            new BsonTimestamp(0, 0),
+            UUID.fromString("390a604a-4979-4d10-9f4f-3d2552224aee"),
+            List.of(
+                new PartitionResumeInfo(
+                    0, Optional.empty(), Optional.empty(), Optional.of(250L), false)),
+            Optional.empty());
 
     final ExecutorService executor;
     @Keep final MongotCursorManager cursorManager;
