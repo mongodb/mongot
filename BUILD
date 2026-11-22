@@ -182,6 +182,15 @@ exports_files(
     visibility = ["//bazel/docker:__pkg__"],
 )
 
+# The availability tests read the release pipeline and the Makefile target that mirrors it.
+exports_files(
+    [
+        "Makefile.internal.mk",
+        "conf/evergreen/evergreen_release.yml",
+    ],
+    visibility = ["//src/test/perf/unit/java/com/xgen/availability/evergreen:__pkg__"],
+)
+
 #package the docker config separately because it will not exist in evergreen builds
 pkg_files(
     name = "dockerConfigYaml",
