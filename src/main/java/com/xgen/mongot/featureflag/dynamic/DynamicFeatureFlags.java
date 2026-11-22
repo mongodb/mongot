@@ -206,6 +206,15 @@ public enum DynamicFeatureFlags {
    */
   SEARCH_AGGREGATION_BUCKET_LIMIT("mongot.featureFlag.enableSearchAggregationBucketLimit", true),
   /**
+   * When enabled, mongot counts qualifying queries into the per-index {@code
+   * numHighCardinalityAggQueries} metric (the source of the high-cardinality search aggregation
+   * alert). Off by default, so nothing is counted until the control plane enables it; disabling it
+   * again drops the metric's rate to zero and resolves any open alert on it. Does not affect
+   * bucket-limit rejection itself, which has its own flag. Evaluated cluster-invariantly, so the
+   * control-plane definition must use a cluster-invariant scope (e.g. {@code group}).
+   */
+  HIGH_CARDINALITY_AGG_METRIC("mongot.featureFlag.enableHighCardinalityAggMetric", false),
+  /**
    * When enabled, range queries on a field matching the index's primary sort field use Lucene's
    * {@code IndexSortSortedNumericDocValuesRangeQuery} to skip segments/blocks outside the query
    * bounds via binary search over the sort order, instead of a full scan. Off by default.

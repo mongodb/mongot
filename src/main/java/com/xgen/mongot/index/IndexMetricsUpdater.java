@@ -601,6 +601,12 @@ public class IndexMetricsUpdater implements Closeable {
     private final PerIndexMetricsFactory metricsFactory;
     private final Counter totalQueryCounter;
 
+    /**
+     * Number of executed search aggregation queries whose estimated static bucket count exceeds the
+     * high-cardinality threshold. Per-index, so it appears in the IndexStats snapshot.
+     */
+    private final Counter highCardinalityAggQueriesCounter;
+
     // Sum of invalidQueryCounter and internallyFailedQueryCounter.
     private final Counter failedQueryCounter;
 
@@ -820,6 +826,9 @@ public class IndexMetricsUpdater implements Closeable {
       MetricsFactory processMetricsFactory = metricsFactory.getProcessMetricsFactory();
       this.totalQueryCounter =
           metricsFactory.perIndexCounter("totalQueries", indexFeatureVersionTag.and(indexTypeTags));
+      this.highCardinalityAggQueriesCounter =
+          metricsFactory.perIndexCounter(
+              "highCardinalityAggQueries", indexFeatureVersionTag.and(indexTypeTags));
       this.failedQueryCounter =
           metricsFactory.perIndexCounter(
               "failedQueries", indexFeatureVersionTag.and(indexTypeTags));
@@ -990,6 +999,11 @@ public class IndexMetricsUpdater implements Closeable {
 
     public Counter getTotalQueryCounter() {
       return this.totalQueryCounter;
+    }
+
+    /** Records a search aggregation whose estimated static bucket count is above the threshold. */
+    public void recordHighCardinalityAggQuery() {
+      this.highCardinalityAggQueriesCounter.increment();
     }
 
     public Counter getFailedQueryCounter() {
@@ -1308,6 +1322,7 @@ public class IndexMetricsUpdater implements Closeable {
           this.failedQueryCounter,
           this.lenientFailureCounter,
           this.searchGetMoreCommandCounter,
+          this.highCardinalityAggQueriesCounter,
           this.searchResultBatchLatencyTimer,
           this.tokenFacetsStateRefreshLatencyTimer,
           this.stringFacetsStateRefreshLatencyTimer,

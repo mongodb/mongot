@@ -232,6 +232,7 @@ public class IndexMetricsBuilder {
         QueryFeaturesMetricsBuilder.builder().build();
     private long warmQueriesCount = 0;
     private long coldQueriesCount = 0;
+    private long numHighCardinalityAggQueries = 0;
 
     public static QueryingMetricsBuilder builder() {
       return new QueryingMetricsBuilder();
@@ -291,6 +292,11 @@ public class IndexMetricsBuilder {
       return this;
     }
 
+    public QueryingMetricsBuilder numHighCardinalityAggQueries(long numHighCardinalityAggQueries) {
+      this.numHighCardinalityAggQueries = numHighCardinalityAggQueries;
+      return this;
+    }
+
     public IndexMetrics.QueryingMetrics build() {
       return new IndexMetrics.QueryingMetrics(
           this.totalQueryCount,
@@ -302,7 +308,8 @@ public class IndexMetricsBuilder {
           Optional.of(this.stringFacetsStateRefresh),
           this.queryFeaturesMetrics,
           this.warmQueriesCount,
-          this.coldQueriesCount);
+          this.coldQueriesCount,
+          this.numHighCardinalityAggQueries);
     }
 
     public static class QueryFeaturesMetricsBuilder {

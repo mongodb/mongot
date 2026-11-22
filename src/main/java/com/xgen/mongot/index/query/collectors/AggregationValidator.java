@@ -59,8 +59,12 @@ public class AggregationValidator {
    * tiny next to string cardinalities. The guard exists to keep a single aggregation from OOMing
    * the node; a legitimately large workload raises the limit via the {@code aggregationMaxBuckets}
    * configuration.
+   *
+   * @return the estimated total bucket count across all facets. Callers that want the estimate
+   *     without a rejection pass {@code Long.MAX_VALUE}: the estimate uses saturated arithmetic, so
+   *     it can never exceed that.
    */
-  public static void validateBucketLimit(
+  public static long validateBucketLimit(
       AggregationCollector collector, IndexReader reader, long maxBuckets)
       throws IOException, AggregationValidationException {
     @Var long totalBuckets = 0;
@@ -75,6 +79,7 @@ public class AggregationValidator {
                 maxBuckets, maxBuckets));
       }
     }
+    return totalBuckets;
   }
 
   /**

@@ -95,6 +95,16 @@ public class AggregationValidatorBucketLimitTest {
   }
 
   @Test
+  public void validateBucketLimit_underTheLimit_returnsEstimate() throws Exception {
+    buildIndex(/* numRegions= */ 3, /* numSkus= */ 1, /* docsPerSegment= */ 100);
+    AggregationCollector collector = collector(stringFacet(REGION_FIELD));
+
+    // Single segment: region cardinality is exactly 3.
+    assertThat(AggregationValidator.validateBucketLimit(collector, this.reader, Long.MAX_VALUE))
+        .isEqualTo(3);
+  }
+
+  @Test
   public void validateBucketLimit_underTheLimit_passes() throws Exception {
     buildIndex(/* numRegions= */ 3, /* numSkus= */ 1, /* docsPerSegment= */ 100);
     AggregationCollector collector = collector(stringFacet(REGION_FIELD));

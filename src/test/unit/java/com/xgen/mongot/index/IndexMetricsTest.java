@@ -37,6 +37,7 @@ import org.junit.runners.Suite;
       IndexMetricsTest.TestQueryingMetricsSerialization.class,
       IndexMetricsTest.TestQueryFeaturesMetricsSerialization.class,
       IndexMetricsTest.TestQueryFeaturesMetricsRoundTrip.class,
+      IndexMetricsTest.TestQueryingMetricsRoundTrip.class,
     })
 public class IndexMetricsTest {
 
@@ -316,6 +317,38 @@ public class IndexMetricsTest {
       try (var parser = BsonDocumentParser.fromRoot(metrics.toBson()).build()) {
         Assert.assertEquals(
             metrics, IndexMetrics.QueryingMetrics.QueryFeaturesMetrics.fromBson(parser));
+      }
+    }
+  }
+
+  public static class TestQueryingMetricsRoundTrip {
+
+    /** Guards the toBson/fromBson field-name agreement for the high-cardinality counter. */
+    @Test
+    public void fromBson_toBsonOutput_reconstructsRecord() throws Exception {
+      IndexMetrics.QueryingMetrics metrics =
+          IndexMetricsBuilder.QueryingMetricsBuilder.builder()
+              .numHighCardinalityAggQueries(7)
+              .build();
+
+      try (var parser = BsonDocumentParser.fromRoot(metrics.toBson()).build()) {
+        Assert.assertEquals(metrics, IndexMetrics.QueryingMetrics.fromBson(parser));
+      }
+    }
+
+    /** A document from a build that predates the field parses with the default of 0. */
+    @Test
+    public void fromBson_documentWithoutHighCardinalityField_parsesZero() throws Exception {
+      var bson =
+          IndexMetricsBuilder.QueryingMetricsBuilder.builder()
+              .numHighCardinalityAggQueries(7)
+              .build()
+              .toBson();
+      bson.remove("numHighCardinalityAggQueries");
+
+      try (var parser = BsonDocumentParser.fromRoot(bson).build()) {
+        IndexMetrics.QueryingMetrics parsed = IndexMetrics.QueryingMetrics.fromBson(parser);
+        Assert.assertEquals(0, parsed.numHighCardinalityAggQueries());
       }
     }
   }

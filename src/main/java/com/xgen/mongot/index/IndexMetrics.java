@@ -355,7 +355,8 @@ public record IndexMetrics(
       Optional<SerializableTimer> stringFacetsStateRefreshLatency,
       QueryFeaturesMetrics queryFeaturesMetrics,
       long warmQueriesCount,
-      long coldQueriesCount)
+      long coldQueriesCount,
+      long numHighCardinalityAggQueries)
       implements DocumentEncodable {
 
     private static class Fields {
@@ -412,6 +413,18 @@ public record IndexMetrics(
               .longField()
               .optional()
               .withDefault(0L);
+
+      /**
+       * Counts executed search aggregation queries whose estimated static bucket count exceeds
+       * 900,000. Queries rejected by the aggregation bucket limit are counted under the
+       * process-level {@code aggregationBucketLimitRejections} counter instead; when the
+       * bucket-limit feature flag is disabled, queries above the {@code aggregationMaxBuckets}
+       * rejection threshold are counted here too. The estimate is a heuristic that ignores the
+       * query filter and can under-estimate a field whose values split across segments. Optional so
+       * documents from builds that predate the field still parse.
+       */
+      private static final Field.WithDefault<Long> NUM_HIGH_CARDINALITY_AGG_QUERIES =
+          Field.builder("numHighCardinalityAggQueries").longField().optional().withDefault(0L);
     }
 
     static QueryingMetrics create(
@@ -419,6 +432,7 @@ public record IndexMetrics(
         Counter failedQueryCounter,
         Counter lenientFailureCounter,
         Counter searchGetMoreCommandCounter,
+        Counter highCardinalityAggQueriesCounter,
         Timer searchResultBatchLatencyTimer,
         Timer tokenFacetsStateRefreshLatencyTimer,
         Timer stringFacetsStateRefreshLatencyTimer,
@@ -435,7 +449,8 @@ public record IndexMetrics(
           Optional.of(SerializableTimer.create(stringFacetsStateRefreshLatencyTimer)),
           queryFeaturesMetrics,
           tiered.warmQueriesCount(),
-          tiered.coldQueriesCount());
+          tiered.coldQueriesCount(),
+          (long) highCardinalityAggQueriesCounter.count());
     }
 
     @Override
@@ -452,6 +467,7 @@ public record IndexMetrics(
                   Fields.STRING_FACET_STATE_REFRESH_LATENCY, this.stringFacetsStateRefreshLatency)
               .field(Fields.WARM_QUERIES_COUNT, this.warmQueriesCount)
               .field(Fields.COLD_QUERIES_COUNT, this.coldQueriesCount)
+              .field(Fields.NUM_HIGH_CARDINALITY_AGG_QUERIES, this.numHighCardinalityAggQueries)
               .build();
 
       queryingStats.putAll(this.queryFeaturesMetrics.toBson());
@@ -470,7 +486,8 @@ public record IndexMetrics(
           parser.getField(Fields.STRING_FACET_STATE_REFRESH_LATENCY).unwrap(),
           QueryFeaturesMetrics.fromBson(parser),
           parser.getField(Fields.WARM_QUERIES_COUNT).unwrap(),
-          parser.getField(Fields.COLD_QUERIES_COUNT).unwrap());
+          parser.getField(Fields.COLD_QUERIES_COUNT).unwrap(),
+          parser.getField(Fields.NUM_HIGH_CARDINALITY_AGG_QUERIES).unwrap());
     }
 
     public record QueryFeaturesMetrics(

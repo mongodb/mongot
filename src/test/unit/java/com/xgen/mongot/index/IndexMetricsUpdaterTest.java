@@ -783,6 +783,53 @@ public class IndexMetricsUpdaterTest {
       }
 
       @Test
+      public void recordHighCardinalityAggQuery_showsUpInMetrics() {
+        var metricsFactory = SearchIndex.mockMetricsFactory();
+        var queryingMetricsUpdater = new IndexMetricsUpdater.QueryingMetricsUpdater(metricsFactory);
+        queryingMetricsUpdater.recordHighCardinalityAggQuery();
+
+        var result =
+            queryingMetricsUpdater.getMetrics(VectorliteIndexMetrics.TieredStorageMetrics.ZERO);
+        var expected =
+            IndexMetricsBuilder.QueryingMetricsBuilder.builder()
+                .numHighCardinalityAggQueries(1)
+                .build();
+
+        Assert.assertEquals(expected, result);
+      }
+
+      @Test
+      public void recordHighCardinalityAggQuery_countsOnlyItsOwnIndex() {
+        // One shared meter registry: a process-wide counter (same name, empty tags, same registry)
+        // would be the identical Micrometer Counter in both updaters, so recording on A would show
+        // up in B. The per-index counter must stay distinct even under registry sharing.
+        var sharedRegistry = MeterAndFtdcRegistry.createWithSimpleRegistries();
+        var updaterForIndexA =
+            new IndexMetricsUpdater.QueryingMetricsUpdater(
+                new PerIndexMetricsFactory(
+                        IndexMetricsUpdater.NAMESPACE, sharedRegistry, "gen-a", "index-a")
+                    .childMetricsFactory(IndexMetricsUpdater.QueryingMetricsUpdater.NAMESPACE));
+        var updaterForIndexB =
+            new IndexMetricsUpdater.QueryingMetricsUpdater(
+                new PerIndexMetricsFactory(
+                        IndexMetricsUpdater.NAMESPACE, sharedRegistry, "gen-b", "index-b")
+                    .childMetricsFactory(IndexMetricsUpdater.QueryingMetricsUpdater.NAMESPACE));
+
+        updaterForIndexA.recordHighCardinalityAggQuery();
+
+        assertThat(
+                updaterForIndexA
+                    .getMetrics(VectorliteIndexMetrics.TieredStorageMetrics.ZERO)
+                    .numHighCardinalityAggQueries())
+            .isEqualTo(1);
+        assertThat(
+                updaterForIndexB
+                    .getMetrics(VectorliteIndexMetrics.TieredStorageMetrics.ZERO)
+                    .numHighCardinalityAggQueries())
+            .isEqualTo(0);
+      }
+
+      @Test
       public void recordTotalFacetBucketsIfApplicable_skippedWhenDisabled() {
         var metricsFactory =
             SearchIndex.mockMetricsFactory()

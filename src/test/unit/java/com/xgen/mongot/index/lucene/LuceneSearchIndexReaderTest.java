@@ -1092,4 +1092,49 @@ public class LuceneSearchIndexReaderTest {
     FacetsConfig config = new FacetsConfig();
     writer.addDocument(config.build(doc));
   }
+
+  private static DynamicFeatureFlagRegistry highCardinalityMetricRegistry(boolean enabled) {
+    DynamicFeatureFlagRegistry registry = mock(DynamicFeatureFlagRegistry.class);
+    Mockito.when(registry.evaluateClusterInvariant(DynamicFeatureFlags.HIGH_CARDINALITY_AGG_METRIC))
+        .thenReturn(enabled);
+    return registry;
+  }
+
+  @Test
+  public void shouldRecordHighCardinalityAggQuery_atThresholdFlagEnabled_returnsFalse() {
+    // The threshold is exclusive: exactly 900,000 does not count.
+    assertThat(
+            LuceneSearchIndexReader.shouldRecordHighCardinalityAggQuery(
+                highCardinalityMetricRegistry(true), /* estimate= */ 900_000))
+        .isFalse();
+  }
+
+  @Test
+  public void shouldRecordHighCardinalityAggQuery_aboveThresholdFlagEnabled_returnsTrue() {
+    assertThat(
+            LuceneSearchIndexReader.shouldRecordHighCardinalityAggQuery(
+                highCardinalityMetricRegistry(true), /* estimate= */ 900_001))
+        .isTrue();
+  }
+
+  @Test
+  public void shouldRecordHighCardinalityAggQuery_aboveThresholdFlagDisabled_returnsFalse() {
+    assertThat(
+            LuceneSearchIndexReader.shouldRecordHighCardinalityAggQuery(
+                highCardinalityMetricRegistry(false), /* estimate= */ 1_000_000))
+        .isFalse();
+  }
+
+  @Test
+  public void shouldRecordHighCardinalityAggQuery_aboveThresholdFlagUnregistered_returnsFalse() {
+    // An empty registry falls back to the flag default, which is off.
+    var registry =
+        new DynamicFeatureFlagRegistry(
+            Optional.empty(), Optional.empty(), Optional.empty(), Optional.empty());
+
+    assertThat(
+            LuceneSearchIndexReader.shouldRecordHighCardinalityAggQuery(
+                registry, /* estimate= */ 1_000_000))
+        .isFalse();
+  }
 }

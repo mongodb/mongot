@@ -990,6 +990,17 @@ public class DynamicFeatureFlagRegistryTest {
     }
 
     @Test
+    public void highCardinalityAggMetric_hasExpectedNameAndFallback() {
+      // The name is the Atlas control-plane contract: renaming it silently would strand the rollout
+      // at its fallback. Off by default so the metric stays silent until the control plane enables
+      // it.
+      assertEquals(
+          "mongot.featureFlag.enableHighCardinalityAggMetric",
+          DynamicFeatureFlags.HIGH_CARDINALITY_AGG_METRIC.getName());
+      assertFalse(DynamicFeatureFlags.HIGH_CARDINALITY_AGG_METRIC.getFallback());
+    }
+
+    @Test
     public void updateDynamicFeatureFlags_updatesGlobalObject() {
       DynamicFeatureFlagConfig testFeature =
           new DynamicFeatureFlagConfig(
