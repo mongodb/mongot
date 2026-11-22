@@ -22,10 +22,12 @@ import com.xgen.mongot.util.Crash;
 import com.xgen.mongot.util.mongodb.BatchMongoClient;
 import java.util.HashMap;
 import java.util.Map;
+import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
+import org.bson.BsonTimestamp;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -69,6 +71,36 @@ public class SteadyStateManager {
       boolean enableLifecycleAttributionMetrics,
       boolean enableChangeStreamPriorityScheduling,
       boolean enableChangeStreamActivityObserver) {
+    return create(
+        meterAndFtdcRegistry,
+        sessionRefresher,
+        indexingWorkSchedulerFactory,
+        syncMongoClient,
+        syncBatchMongoClient,
+        decodingWorkScheduler,
+        replicationConfig,
+        enableLifecycleAttributionMetrics,
+        enableChangeStreamPriorityScheduling,
+        enableChangeStreamActivityObserver,
+        Optional::empty);
+  }
+
+  /**
+   * Creates a new SteadyStateManager. {@code majorityOptime} supplies the sync source's latest
+   * majority optime, if known, as the reference time for partitioned change stream lag.
+   */
+  public static SteadyStateManager create(
+      MeterAndFtdcRegistry meterAndFtdcRegistry,
+      SessionRefresher sessionRefresher,
+      IndexingWorkSchedulerFactory indexingWorkSchedulerFactory,
+      com.mongodb.client.MongoClient syncMongoClient,
+      BatchMongoClient syncBatchMongoClient,
+      DecodingWorkScheduler decodingWorkScheduler,
+      SteadyStateReplicationConfig replicationConfig,
+      boolean enableLifecycleAttributionMetrics,
+      boolean enableChangeStreamPriorityScheduling,
+      boolean enableChangeStreamActivityObserver,
+      Supplier<Optional<BsonTimestamp>> majorityOptime) {
     Check.argIsPositive(
         replicationConfig.getNumConcurrentChangeStreams(), "numConcurrentChangeStreams");
     Check.argIsPositive(
@@ -87,7 +119,8 @@ public class SteadyStateManager {
             replicationConfig,
             enableLifecycleAttributionMetrics,
             enableChangeStreamPriorityScheduling,
-            enableChangeStreamActivityObserver),
+            enableChangeStreamActivityObserver,
+            majorityOptime),
         new HashMap<>());
   }
 

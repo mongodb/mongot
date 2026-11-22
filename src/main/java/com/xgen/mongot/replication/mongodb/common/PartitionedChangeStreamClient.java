@@ -22,6 +22,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Supplier;
 import org.bson.BsonDocument;
 import org.bson.BsonTimestamp;
 import org.bson.RawBsonDocument;
@@ -99,6 +100,19 @@ public class PartitionedChangeStreamClient<E extends Exception>
   private final Metrics metrics;
 
   /**
+   * Newest server optime, in epoch seconds, seen in any reader's delivered batch. Advances only
+   * when batches deliver.
+   */
+  private long latestServerTime;
+
+  /**
+   * The sync source's latest majority optime, refreshed periodically outside this client. Lag is
+   * measured against the newer of this and {@link #latestServerTime}, so lag keeps growing while
+   * every reader is stalled or paused.
+   */
+  private final Supplier<Optional<BsonTimestamp>> majorityOptime;
+
+  /**
    * How long getNext waits for a completion before re-running the pass. Periodic wakes keep the
    * pacing metrics sampling while every reader is stalled or paused, and would otherwise produce no
    * completions.
@@ -131,7 +145,8 @@ public class PartitionedChangeStreamClient<E extends Exception>
       ReaderFactory<E> readerFactory,
       Executor executor,
       WrapIfThrows<E> exceptionWrapper,
-      MetricsFactory metricsFactory)
+      MetricsFactory metricsFactory,
+      Supplier<Optional<BsonTimestamp>> majorityOptime)
       throws E {
     return exceptionWrapper.wrapIfThrows(
         () -> {
@@ -151,7 +166,8 @@ public class PartitionedChangeStreamClient<E extends Exception>
                 resumeToken,
                 start,
                 DEFAULT_MAX_OPTIME_GAP,
-                metricsFactory);
+                metricsFactory,
+                majorityOptime);
           } catch (Exception | Error failure) {
             for (var client : clients) {
               try {
@@ -183,7 +199,8 @@ public class PartitionedChangeStreamClient<E extends Exception>
         readerFactory,
         executor,
         exceptionWrapper,
-        new MetricsFactory("changestream", io.micrometer.core.instrument.Metrics.globalRegistry));
+        new MetricsFactory("changestream", io.micrometer.core.instrument.Metrics.globalRegistry),
+        Optional::empty);
   }
 
   /**
@@ -198,8 +215,11 @@ public class PartitionedChangeStreamClient<E extends Exception>
       BsonDocument resumeToken,
       BsonTimestamp start,
       Duration maxOptimeGap,
-      MetricsFactory metricsFactory) {
-    this.metrics = new Metrics(metricsFactory);
+      MetricsFactory metricsFactory,
+      Supplier<Optional<BsonTimestamp>> majorityOptime) {
+    this.metrics = new Metrics(metricsFactory, clients.size());
+    this.majorityOptime = majorityOptime;
+    this.latestServerTime = Integer.toUnsignedLong(start.getTime());
     checkArg(
         !maxOptimeGap.isNegative()
             && maxOptimeGap.equals(Duration.ofSeconds(maxOptimeGap.toSeconds())),
@@ -224,6 +244,26 @@ public class PartitionedChangeStreamClient<E extends Exception>
     this.closed = new AtomicBoolean(false);
     this.lifecycleObserved = new AtomicBoolean(false);
     this.nextFinalReader = 0;
+  }
+
+  @VisibleForTesting
+  PartitionedChangeStreamClient(
+      List<ChangeStreamMongoClient<E>> clients,
+      Executor executor,
+      WrapIfThrows<E> exceptionWrapper,
+      BsonDocument resumeToken,
+      BsonTimestamp start,
+      Duration maxOptimeGap,
+      MetricsFactory metricsFactory) {
+    this(
+        clients,
+        executor,
+        exceptionWrapper,
+        resumeToken,
+        start,
+        maxOptimeGap,
+        metricsFactory,
+        Optional::empty);
   }
 
   @VisibleForTesting
@@ -310,6 +350,7 @@ public class PartitionedChangeStreamClient<E extends Exception>
             checkState(!this.closed.get(), "Change stream client is closed");
             // Taking the fetched batch frees the pending slot; a lifecycle batch stops this reader.
             ChangeStreamBatch batch = reader.takeFetchedBatch();
+            updateServerTime(batch);
 
             checkState(!this.closed.get(), "Change stream client is closed");
             if (reader.isFinished()) {
@@ -421,6 +462,7 @@ public class PartitionedChangeStreamClient<E extends Exception>
   /** Lets each reader decide whether to fetch and queues it when the fetch completes. */
   private void submitFetchForReaders() {
     var slowestReaderOptime = slowestUnfinishedReaderOptime();
+    long serverTime = currentServerTime();
     this.readers.stream()
         .filter(reader -> !reader.isFinished())
         .mapToLong(
@@ -430,6 +472,12 @@ public class PartitionedChangeStreamClient<E extends Exception>
         .max()
         .ifPresent(this.metrics.readerDifference::record);
     for (Reader<E> reader : this.readers) {
+      if (!reader.isFinished()) {
+        this.metrics
+            .partitionLag
+            .get(reader.partition.partitionId())
+            .record(Math.max(0, serverTime - Integer.toUnsignedLong(reader.optime.getTime())));
+      }
       try {
         reader.submitFetch(
             this.executor,
@@ -476,6 +524,27 @@ public class PartitionedChangeStreamClient<E extends Exception>
   }
 
   /**
+   * Updates the newest server optime seen from the delivered batch. A batch's server time is real
+   * even when its reader is finished, so this runs before the lifecycle check.
+   */
+  private void updateServerTime(ChangeStreamBatch batch) {
+    batch
+        .getCommandOperationTime()
+        .ifPresent(
+            time ->
+                this.latestServerTime =
+                    Math.max(this.latestServerTime, Integer.toUnsignedLong(time.getTime())));
+  }
+
+  /** The newer of the latest batch server time and the periodically refreshed majority optime. */
+  private long currentServerTime() {
+    return this.majorityOptime
+        .get()
+        .map(optime -> Math.max(this.latestServerTime, Integer.toUnsignedLong(optime.getTime())))
+        .orElse(this.latestServerTime);
+  }
+
+  /**
    * Metrics shared by all partitioned indexes on this node; none are tagged by index. Lifecycle
    * counters count client attempts, so observed can exceed delivered while an attempt is waiting or
    * if it fails or closes before delivery.
@@ -486,9 +555,17 @@ public class PartitionedChangeStreamClient<E extends Exception>
     final Counter lifecycleObserved;
     final Counter lifecycleDelivered;
 
-    Metrics(MetricsFactory factory) {
+    /** Indexed by partition id. */
+    final List<DistributionSummary> partitionLag;
+
+    Metrics(MetricsFactory factory, int partitionCount) {
       this.pauses = factory.counter("partitionReaderPauses");
       this.readerDifference = factory.summary("partitionReaderDifferenceSeconds");
+      this.partitionLag = new ArrayList<>();
+      for (int id = 0; id < partitionCount; id++) {
+        this.partitionLag.add(
+            factory.summary("partitionReaderLagSeconds", Tags.of("partition", String.valueOf(id))));
+      }
       this.lifecycleObserved =
           factory.counter("partitionLifecycleEvents", Tags.of("stage", "observed"));
       this.lifecycleDelivered =

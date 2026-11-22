@@ -16,6 +16,7 @@ import com.xgen.mongot.metrics.MetricsFactory;
 import com.xgen.mongot.util.mongodb.BatchMongoClient;
 import com.xgen.mongot.util.mongodb.Errors;
 import com.xgen.testing.mongot.replication.mongodb.ChangeStreamUtils;
+import io.micrometer.core.instrument.DistributionSummary;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
 import java.util.ArrayList;
@@ -32,6 +33,7 @@ import java.util.concurrent.LinkedBlockingQueue;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
+import java.util.concurrent.atomic.AtomicReference;
 import org.bson.BsonArray;
 import org.bson.BsonBinary;
 import org.bson.BsonDocument;
@@ -1895,6 +1897,105 @@ public class PartitionedChangeStreamClientTest {
     releaseFetch.countDown();
     assertThat(unblocked.await(10, TimeUnit.SECONDS)).isTrue();
     assertThat(readersClosed.await(10, TimeUnit.SECONDS)).isTrue();
+  }
+
+  @Test
+  public void metrics_lag_followsMajorityOptimeWhileEveryReaderIsStalledOrPaused()
+      throws Exception {
+    // Reader A is stuck at 100 and reader B is paused at 161, so no batch delivers a newer server
+    // time. Lag must still grow as the periodically refreshed majority optime advances.
+    var started = new CountDownLatch(1);
+    var releaseFetch = new CountDownLatch(1);
+    var unblocked = new CountDownLatch(1);
+    var readersClosed = new CountDownLatch(1);
+    var stuck = blockedReader(started, releaseFetch, unblocked, readersClosed);
+    var pausedPeer = reader(serverTimedBatch(161, 161));
+    var majorityOptime = new AtomicReference<Optional<BsonTimestamp>>(Optional.empty());
+    var client =
+        new PartitionedChangeStreamClient<SteadyStateException>(
+            List.of(stuck, pausedPeer),
+            this.executor,
+            SteadyStateException::wrapIfThrows,
+            ChangeStreamUtils.resumeToken(new BsonTimestamp(100, 0)),
+            new BsonTimestamp(100, 0),
+            Duration.ofSeconds(60),
+            new MetricsFactory("changestream", this.meterRegistry),
+            majorityOptime::get);
+    client.getNextPollInterval = Duration.ofMillis(20);
+
+    var first = this.caller.submit(client::getNext);
+    assertThat(started.await(10, TimeUnit.SECONDS)).isTrue();
+    assertThat(first.get(10, TimeUnit.SECONDS)).isNotNull(); // B's batch, optime 161
+
+    var second = this.caller.submit(client::getNext);
+    var stuckLag = partitionLag("0");
+    var pausedLag = partitionLag("1");
+    majorityOptime.set(Optional.of(new BsonTimestamp(200, 1)));
+    awaitMax(stuckLag, 100.0);
+    majorityOptime.set(Optional.of(new BsonTimestamp(300, 1)));
+    awaitMax(stuckLag, 200.0);
+    awaitMax(pausedLag, 139.0);
+
+    assertThat(stuckLag.max()).isEqualTo(200.0); // 300 - 100
+    assertThat(pausedLag.max()).isEqualTo(139.0); // 300 - 161
+
+    // Close first so the marker, not the released fetch, wakes the blocked getNext.
+    client.close();
+    assertThrows(ExecutionException.class, () -> second.get(10, TimeUnit.SECONDS));
+    releaseFetch.countDown();
+    assertThat(unblocked.await(10, TimeUnit.SECONDS)).isTrue();
+    assertThat(readersClosed.await(10, TimeUnit.SECONDS)).isTrue();
+  }
+
+  @Test
+  public void metrics_lag_usesBatchServerTimeWhenNewerThanMajorityOptime() throws Exception {
+    var fast = reader(serverTimedBatch(200, 20000));
+    var slow = reader(serverTimedBatch(105, 10000));
+    doAnswer(
+            invocation -> {
+              ((Runnable) invocation.getArgument(0)).run();
+              return null;
+            })
+        .when(this.fetchExecutor)
+        .execute(any(Runnable.class));
+    try (var client =
+        new PartitionedChangeStreamClient<SteadyStateException>(
+            List.of(fast, slow),
+            this.fetchExecutor,
+            SteadyStateException::wrapIfThrows,
+            ChangeStreamUtils.resumeToken(new BsonTimestamp(100, 0)),
+            new BsonTimestamp(100, 0),
+            Duration.ofSeconds(60),
+            new MetricsFactory("changestream", this.meterRegistry),
+            () -> Optional.of(new BsonTimestamp(5000, 1)))) {
+      client.getNext(); // pass 1 measures against the majority optime (5000); fast delivers 20000
+      client.getNext(); // pass 2 measures against the newer batch server time (20000)
+
+      // Partition 0 is the fast reader, at optime 200 after its first delivery.
+      assertThat(partitionLag("0").totalAmount()).isEqualTo(4900.0 + 19800.0);
+    }
+  }
+
+  private DistributionSummary partitionLag(String partition) {
+    return this.meterRegistry
+        .get("changestream.partitionReaderLagSeconds")
+        .tag("partition", partition)
+        .summary();
+  }
+
+  private static void awaitMax(DistributionSummary summary, double expected)
+      throws InterruptedException {
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(5);
+    while (summary.max() < expected && System.nanoTime() < deadline) {
+      Thread.sleep(20);
+    }
+  }
+
+  /** A batch whose token decodes to optime {@code seconds} and whose server time is separate. */
+  private static ChangeStreamBatch serverTimedBatch(int seconds, int commandSeconds) {
+    var token = new BsonDocument("_data", new BsonString("82%08X00000001".formatted(seconds)));
+    return new ChangeStreamBatch(
+        List.of(), token, Optional.of(new BsonTimestamp(commandSeconds, 1)));
   }
 
   private PartitionedChangeStreamClient<SteadyStateException> metricsPacingClient(

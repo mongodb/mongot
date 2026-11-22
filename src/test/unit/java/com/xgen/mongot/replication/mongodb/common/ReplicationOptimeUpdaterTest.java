@@ -22,6 +22,7 @@ import com.xgen.testing.mongot.mock.index.SearchIndex;
 import io.micrometer.core.instrument.Gauge;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Duration;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
@@ -117,6 +118,34 @@ public class ReplicationOptimeUpdaterTest {
       var snapshot = indexingMetricsUpdater.getReplicationOpTimeInfo().snapshot().orElseThrow();
       assertThat(snapshot.replicationOpTime()).isEqualTo(indexOptime.getValue());
       assertThat(snapshot.maxPossibleReplicationOpTime()).isEqualTo(majorityTs.getValue());
+    }
+  }
+
+  @Test
+  public void update_fetchesMajority_passesItToListener() throws Exception {
+    BsonTimestamp majorityTs = new BsonTimestamp(1_000, 1);
+    SimpleMeterRegistry meterRegistry = new SimpleMeterRegistry();
+    IndexCatalog indexCatalog = mock(IndexCatalog.class);
+    when(indexCatalog.getIndexes()).thenReturn(List.of());
+    List<BsonTimestamp> received = new ArrayList<>();
+    var executor = Executors.singleThreadScheduledExecutor("listenerTest", meterRegistry);
+    try (ReplicationOptimeUpdater updater =
+        ReplicationOptimeUpdater.create(
+            indexCatalog,
+            mock(InitializedIndexCatalog.class),
+            clientReturningOplogAndMajority(new BsonTimestamp(400, 7), majorityTs),
+            executor,
+            Duration.ofMinutes(1),
+            meterRegistry,
+            received::add)) {
+      // Drain the update scheduled at delay 0 so only the explicit update() is observed.
+      executor.shutdown();
+      assertThat(executor.awaitTermination(1, TimeUnit.SECONDS)).isTrue();
+      received.clear();
+
+      updater.update();
+
+      assertThat(received).containsExactly(majorityTs);
     }
   }
 

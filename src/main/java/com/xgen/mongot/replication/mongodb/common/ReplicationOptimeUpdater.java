@@ -68,6 +68,7 @@ public class ReplicationOptimeUpdater implements AutoCloseable {
   private final Counter errorCounter;
   private final AtomicReference<Optional<Long>> oldestOplogTimestampSeconds;
   private final AtomicReference<Optional<Long>> oplogWindowSeconds;
+  private final Consumer<BsonTimestamp> majorityOptimeListener;
 
   @SuppressWarnings("checkstyle:MissingJavadocMethod")
   public ReplicationOptimeUpdater(
@@ -76,7 +77,8 @@ public class ReplicationOptimeUpdater implements AutoCloseable {
       Optional<MongoClient> mongoClient,
       NamedScheduledExecutorService executor,
       Duration interval,
-      MeterRegistry meterRegistry) {
+      MeterRegistry meterRegistry,
+      Consumer<BsonTimestamp> majorityOptimeListener) {
     this.indexCatalog = indexCatalog;
     this.initializedIndexCatalog = initializedIndexCatalog;
     this.mongoClient = mongoClient;
@@ -84,6 +86,7 @@ public class ReplicationOptimeUpdater implements AutoCloseable {
     this.errorCounter = meterRegistry.counter(ERROR_COUNTER_METRIC_NAME);
     this.oldestOplogTimestampSeconds = new AtomicReference<>(Optional.empty());
     this.oplogWindowSeconds = new AtomicReference<>(Optional.empty());
+    this.majorityOptimeListener = majorityOptimeListener;
     var oplogMetrics = new MetricsFactory(OPLOG_METRICS_NAMESPACE, meterRegistry);
     oplogMetrics.objectValueGauge(
         OLDEST_OPLOG_TIMESTAMP_SECONDS_METRIC,
@@ -123,6 +126,25 @@ public class ReplicationOptimeUpdater implements AutoCloseable {
       Duration updateInterval,
       MeterRegistry meterRegistry,
       Optional<ThreadPoolResourceMetrics.Bindings> attributionBindings) {
+    return create(
+        indexCatalog,
+        initializedIndexCatalog,
+        syncSource,
+        updateInterval,
+        meterRegistry,
+        attributionBindings,
+        unused -> {});
+  }
+
+  /** Like the overload above, and also passes each fetched majority optime to the listener. */
+  public static ReplicationOptimeUpdater create(
+      IndexCatalog indexCatalog,
+      InitializedIndexCatalog initializedIndexCatalog,
+      Optional<SyncSourceConfig> syncSource,
+      Duration updateInterval,
+      MeterRegistry meterRegistry,
+      Optional<ThreadPoolResourceMetrics.Bindings> attributionBindings,
+      Consumer<BsonTimestamp> majorityOptimeListener) {
     // mongodSingleHostReplicationUri may be absent when this updater is created alongside a
     // NoOpReplicationManager (i.e. no healthy sync-source host has been selected yet).
     Optional<MongoClient> mongoClient =
@@ -142,7 +164,8 @@ public class ReplicationOptimeUpdater implements AutoCloseable {
         mongoClient,
         executor,
         updateInterval,
-        meterRegistry);
+        meterRegistry,
+        majorityOptimeListener);
   }
 
   @VisibleForTesting
@@ -153,13 +176,33 @@ public class ReplicationOptimeUpdater implements AutoCloseable {
       NamedScheduledExecutorService executor,
       Duration interval,
       MeterRegistry meterRegistry) {
+    return create(
+        indexCatalog,
+        initializedIndexCatalog,
+        mongoClient,
+        executor,
+        interval,
+        meterRegistry,
+        unused -> {});
+  }
+
+  @VisibleForTesting
+  static ReplicationOptimeUpdater create(
+      IndexCatalog indexCatalog,
+      InitializedIndexCatalog initializedIndexCatalog,
+      MongoClient mongoClient,
+      NamedScheduledExecutorService executor,
+      Duration interval,
+      MeterRegistry meterRegistry,
+      Consumer<BsonTimestamp> majorityOptimeListener) {
     return new ReplicationOptimeUpdater(
         indexCatalog,
         initializedIndexCatalog,
         Optional.of(mongoClient),
         executor,
         interval,
-        meterRegistry);
+        meterRegistry,
+        majorityOptimeListener);
   }
 
   @VisibleForTesting
@@ -169,6 +212,7 @@ public class ReplicationOptimeUpdater implements AutoCloseable {
     }
     try {
       var optime = MongoDbReplSetStatus.getReadConcernMajorityOpTime(this.mongoClient.get());
+      this.majorityOptimeListener.accept(optime);
       try {
         recordOplogMetrics(optime, MongoDbOplog.getOldestTimestamp(this.mongoClient.get()));
       } catch (Exception e) {

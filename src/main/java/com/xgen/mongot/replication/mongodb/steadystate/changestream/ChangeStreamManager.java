@@ -43,8 +43,10 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import java.util.stream.Collectors;
 import org.bson.BsonDocument;
+import org.bson.BsonTimestamp;
 import org.jetbrains.annotations.TestOnly;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -115,6 +117,7 @@ public class ChangeStreamManager {
     this.shutdown = false;
   }
 
+  @VisibleForTesting
   public static ChangeStreamManager create(
       MeterAndFtdcRegistry meterAndFtdcRegistry,
       SessionRefresher sessionRefresher,
@@ -126,6 +129,36 @@ public class ChangeStreamManager {
       boolean enableLifecycleAttributionMetrics,
       boolean enableChangeStreamPriorityScheduling,
       boolean enableChangeStreamActivityObserver) {
+    return create(
+        meterAndFtdcRegistry,
+        sessionRefresher,
+        syncMongoClient,
+        syncBatchMongoClient,
+        indexingWorkSchedulerFactory,
+        decodingScheduler,
+        replicationConfig,
+        enableLifecycleAttributionMetrics,
+        enableChangeStreamPriorityScheduling,
+        enableChangeStreamActivityObserver,
+        Optional::empty);
+  }
+
+  /**
+   * {@code majorityOptime} supplies the sync source's latest majority optime, if known, as the
+   * reference time for partitioned change stream lag.
+   */
+  public static ChangeStreamManager create(
+      MeterAndFtdcRegistry meterAndFtdcRegistry,
+      SessionRefresher sessionRefresher,
+      com.mongodb.client.MongoClient syncMongoClient,
+      BatchMongoClient syncBatchMongoClient,
+      IndexingWorkSchedulerFactory indexingWorkSchedulerFactory,
+      DecodingWorkScheduler decodingScheduler,
+      SteadyStateReplicationConfig replicationConfig,
+      boolean enableLifecycleAttributionMetrics,
+      boolean enableChangeStreamPriorityScheduling,
+      boolean enableChangeStreamActivityObserver,
+      Supplier<Optional<BsonTimestamp>> majorityOptime) {
     Check.argIsPositive(
         replicationConfig.getChangeStreamQueryMaxTimeMs(), "changeStreamQueryMaxTimeMs");
     Check.argIsPositive(
@@ -182,7 +215,8 @@ public class ChangeStreamManager {
         replicationConfig,
         enableLifecycleAttributionMetrics,
         enableChangeStreamPriorityScheduling,
-        activityObserverFactory);
+        activityObserverFactory,
+        majorityOptime);
   }
 
   private static ChangeStreamManager getSyncChangeStreamManager(
@@ -195,7 +229,8 @@ public class ChangeStreamManager {
       SteadyStateReplicationConfig replicationConfig,
       boolean enableLifecycleAttributionMetrics,
       boolean enableChangeStreamPriorityScheduling,
-      Optional<ActivityObserverFactory> activityObserverFactory) {
+      Optional<ActivityObserverFactory> activityObserverFactory,
+      Supplier<Optional<BsonTimestamp>> majorityOptime) {
 
     // Create the pool first so we can pass it directly to the factory.
     Optional<NamedExecutorService> partitionReaderExecutor =
@@ -208,7 +243,8 @@ public class ChangeStreamManager {
             modeSelector,
             meterAndFtdcRegistry,
             replicationConfig,
-            partitionReaderExecutor.map(executor -> executor));
+            partitionReaderExecutor.map(executor -> executor),
+            majorityOptime);
 
     return createSync(
         meterAndFtdcRegistry,

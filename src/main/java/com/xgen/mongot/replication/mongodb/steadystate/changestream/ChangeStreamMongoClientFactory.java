@@ -31,6 +31,7 @@ import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.Executor;
 import java.util.function.BooleanSupplier;
+import java.util.function.Supplier;
 import org.bson.BsonDocument;
 import org.bson.BsonTimestamp;
 import org.slf4j.Logger;
@@ -56,6 +57,7 @@ class ChangeStreamMongoClientFactory {
   private final OverloadRejectionMetrics overloadRejections;
   /* Present only when RETRY_THROTTLED_GETMORE_ON_SAME_CURSOR is on */
   private final Optional<ChangeStreamThrottlingRetry> changeStreamThrottlingRetry;
+  private final Supplier<Optional<BsonTimestamp>> majorityOptime;
 
   private ChangeStreamMongoClientFactory(
       BatchMongoClient mongoClient,
@@ -63,7 +65,8 @@ class ChangeStreamMongoClientFactory {
       ChangeStreamModeSelector modeSelector,
       MeterAndFtdcRegistry meterAndFtdcRegistry,
       SteadyStateReplicationConfig replicationConfig,
-      Optional<Executor> partitionReaderExecutor) {
+      Optional<Executor> partitionReaderExecutor,
+      Supplier<Optional<BsonTimestamp>> majorityOptime) {
     this.mongoClient = mongoClient;
     this.sessionRefresher = sessionRefresher;
     this.modeSelector = modeSelector;
@@ -90,6 +93,25 @@ class ChangeStreamMongoClientFactory {
                 ChangeStreamThrottlingRetry.create(
                     meterAndFtdcRegistry.meterRegistry(), replicationConfig.getReplicationType()))
             : Optional.empty();
+    this.majorityOptime = majorityOptime;
+  }
+
+  @VisibleForTesting
+  static ChangeStreamMongoClientFactory create(
+      SessionRefresher sessionRefresher,
+      BatchMongoClient mongoClient,
+      ChangeStreamModeSelector modeSelector,
+      MeterAndFtdcRegistry meterAndFtdcRegistry,
+      SteadyStateReplicationConfig replicationConfig,
+      Optional<Executor> partitionReaderExecutor) {
+    return create(
+        sessionRefresher,
+        mongoClient,
+        modeSelector,
+        meterAndFtdcRegistry,
+        replicationConfig,
+        partitionReaderExecutor,
+        Optional::empty);
   }
 
   static ChangeStreamMongoClientFactory create(
@@ -98,7 +120,8 @@ class ChangeStreamMongoClientFactory {
       ChangeStreamModeSelector modeSelector,
       MeterAndFtdcRegistry meterAndFtdcRegistry,
       SteadyStateReplicationConfig replicationConfig,
-      Optional<Executor> partitionReaderExecutor) {
+      Optional<Executor> partitionReaderExecutor,
+      Supplier<Optional<BsonTimestamp>> majorityOptime) {
     Check.argIsPositive(
         replicationConfig.getChangeStreamQueryMaxTimeMs(), "changeStreamQueryMaxTimeMs");
     Check.argIsPositive(
@@ -109,7 +132,8 @@ class ChangeStreamMongoClientFactory {
         modeSelector,
         meterAndFtdcRegistry,
         replicationConfig,
-        partitionReaderExecutor);
+        partitionReaderExecutor,
+        majorityOptime);
   }
 
   /**
@@ -294,7 +318,8 @@ class ChangeStreamMongoClientFactory {
         readerFactory,
         this.partitionReaderExecutor.orElseThrow(),
         SteadyStateException::wrapIfThrows,
-        this.meterMetricsFactory);
+        this.meterMetricsFactory,
+        this.majorityOptime);
   }
 
   /**

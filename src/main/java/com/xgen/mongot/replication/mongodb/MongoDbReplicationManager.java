@@ -61,7 +61,9 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicLong;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.stream.Collectors;
+import org.bson.BsonTimestamp;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -448,6 +450,9 @@ public class MongoDbReplicationManager implements ReplicationManager {
     SteadyStateReplicationConfig steadyStateReplicationConfig =
         getSteadyStateReplicationConfig(replicationConfig, featureFlags);
 
+    // Written by the optime updater, read by steady state as the reference time for lag.
+    AtomicReference<Optional<BsonTimestamp>> majorityOptime =
+        new AtomicReference<>(Optional.empty());
     var steadyStateManager =
         SteadyStateManager.create(
             meterAndFtdcRegistry,
@@ -459,7 +464,8 @@ public class MongoDbReplicationManager implements ReplicationManager {
             steadyStateReplicationConfig,
             enableLifecycleAttributionMetrics,
             enableChangeStreamPriorityScheduling,
-            enableChangeStreamActivityObserver);
+            enableChangeStreamActivityObserver,
+            majorityOptime::get);
 
     var synonymManager =
         SynonymManager.create(
@@ -482,7 +488,8 @@ public class MongoDbReplicationManager implements ReplicationManager {
             syncSourceConfig,
             replicationOptimeUpdaterInterval,
             meterRegistry,
-            attributionBindings);
+            attributionBindings,
+            optime -> majorityOptime.set(Optional.of(optime)));
 
     var sourceCollectionCountUpdater =
         SourceCollectionCountUpdater.create(
