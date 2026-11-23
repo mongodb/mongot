@@ -76,6 +76,7 @@ java_test_suite(
         "//src/main/java/com/xgen/mongot/index/query/operators/value",
         "//src/main/java/com/xgen/mongot/index/query/points",
         "//src/main/java/com/xgen/mongot/index/query/scores",
+        "//src/main/java/com/xgen/mongot/index/query/scores/expressions",
         "//src/main/java/com/xgen/mongot/index/query/sort",
         "//src/main/java/com/xgen/mongot/index/synonym",
         "//src/main/java/com/xgen/mongot/index/version",

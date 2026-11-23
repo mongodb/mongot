@@ -4,6 +4,7 @@ import static com.google.common.truth.Truth.assertThat;
 import static com.xgen.mongot.index.lucene.query.util.BooleanComposer.filterClause;
 import static com.xgen.mongot.index.lucene.query.util.BooleanComposer.shouldClause;
 import static com.xgen.mongot.index.query.QueryOptimizationFlags.DEFAULT_OPTIONS;
+import static com.xgen.mongot.util.bson.FloatVector.OriginalType.NATIVE;
 
 import com.google.common.base.Ascii;
 import com.google.common.collect.ImmutableMap;
@@ -25,8 +26,11 @@ import com.xgen.mongot.index.definition.FieldDefinition;
 import com.xgen.mongot.index.definition.NumericFieldOptions.Representation;
 import com.xgen.mongot.index.definition.SearchIndexDefinition;
 import com.xgen.mongot.index.definition.SynonymMappingDefinition;
+import com.xgen.mongot.index.definition.VectorSimilarity;
 import com.xgen.mongot.index.lucene.field.FieldName;
 import com.xgen.mongot.index.lucene.query.context.SearchQueryFactoryContext;
+import com.xgen.mongot.index.lucene.query.custom.ExactVectorSearchQuery;
+import com.xgen.mongot.index.lucene.query.custom.WrappedKnnQuery;
 import com.xgen.mongot.index.lucene.query.custom.WrappedQuery;
 import com.xgen.mongot.index.lucene.query.sort.EmbeddedScopedDoubleSort;
 import com.xgen.mongot.index.lucene.query.sort.EmbeddedScopedLongSort;
@@ -45,6 +49,7 @@ import com.xgen.mongot.index.query.operators.QueryStringOperator;
 import com.xgen.mongot.index.query.operators.SearchOperator;
 import com.xgen.mongot.index.query.operators.TermOperator;
 import com.xgen.mongot.index.query.operators.TextOperator;
+import com.xgen.mongot.index.query.scores.expressions.ConstantExpression;
 import com.xgen.mongot.index.query.sort.EmbeddedSortScope;
 import com.xgen.mongot.index.query.sort.NullEmptySortPosition;
 import com.xgen.mongot.index.query.sort.SortOrder;
@@ -55,18 +60,21 @@ import com.xgen.mongot.index.synonym.SynonymMapping;
 import com.xgen.mongot.index.synonym.SynonymRegistry;
 import com.xgen.mongot.index.version.IndexFormatVersion;
 import com.xgen.mongot.util.FieldPath;
+import com.xgen.mongot.util.bson.Vector;
 import com.xgen.testing.TestUtils;
 import com.xgen.testing.mongot.index.analyzer.AnalyzerRegistryBuilder;
 import com.xgen.testing.mongot.index.analyzer.definition.OverriddenBaseAnalyzerDefinitionBuilder;
 import com.xgen.testing.mongot.index.definition.DocumentFieldDefinitionBuilder;
 import com.xgen.testing.mongot.index.definition.EmbeddedDocumentsFieldDefinitionBuilder;
 import com.xgen.testing.mongot.index.definition.FieldDefinitionBuilder;
+import com.xgen.testing.mongot.index.definition.KnnVectorFieldDefinitionBuilder;
 import com.xgen.testing.mongot.index.definition.NumericFieldDefinitionBuilder;
 import com.xgen.testing.mongot.index.definition.SearchIndexDefinitionBuilder;
 import com.xgen.testing.mongot.index.definition.StringFieldDefinitionBuilder;
 import com.xgen.testing.mongot.index.definition.SynonymMappingDefinitionBuilder;
 import com.xgen.testing.mongot.index.lucene.synonym.SynonymRegistryBuilder;
 import com.xgen.testing.mongot.index.path.string.StringPathBuilder;
+import com.xgen.testing.mongot.index.query.ExactVectorCriteriaBuilder;
 import com.xgen.testing.mongot.index.query.QueryOptimizationFlagsBuilder;
 import com.xgen.testing.mongot.index.query.operators.OperatorBuilder;
 import com.xgen.testing.mongot.index.query.operators.TermOperatorBuilder;
@@ -98,6 +106,8 @@ import org.apache.lucene.index.IndexWriterConfig;
 import org.apache.lucene.index.LeafReaderContext;
 import org.apache.lucene.index.MultiReader;
 import org.apache.lucene.index.Term;
+import org.apache.lucene.index.VectorSimilarityFunction;
+import org.apache.lucene.queries.function.FunctionScoreQuery;
 import org.apache.lucene.sandbox.search.TokenStreamToTermAutomatonQuery;
 import org.apache.lucene.search.BooleanClause;
 import org.apache.lucene.search.BooleanQuery;
@@ -105,6 +115,8 @@ import org.apache.lucene.search.BoostQuery;
 import org.apache.lucene.search.BulkScorer;
 import org.apache.lucene.search.ConstantScoreQuery;
 import org.apache.lucene.search.DisjunctionMaxQuery;
+import org.apache.lucene.search.DoubleValuesSource;
+import org.apache.lucene.search.FieldExistsQuery;
 import org.apache.lucene.search.FuzzyQuery;
 import org.apache.lucene.search.IndexOrDocValuesQuery;
 import org.apache.lucene.search.IndexSearcher;
@@ -1081,6 +1093,104 @@ public class LuceneSearchQueryFactoryDistributorTest {
       firstToken = false;
     }
     queryGraph.close();
+  }
+
+  @Test
+  public void testVectorSearchOperatorExact_functionScoreWithFlagEnabled_executesLegacyScorer()
+      throws InvalidQueryException, IOException {
+    LuceneSearchQueryFactoryDistributor factory = searchFactoryWithExactBulkScoringEnabled();
+    Operator operator = exactVectorSearchOperatorWithFunctionScore();
+
+    try (IndexReader reader = DirectoryReader.open(directory)) {
+      Query result = factory.createQuery(operator, reader, DEFAULT_OPTIONS);
+
+      // A function score can reorder documents past the raw top-limit and is applied after the
+      // factory's truncation, so execution must keep the legacy exact scorer.
+      Assert.assertEquals(
+          new FunctionScoreQuery(
+              new ExactVectorSearchQuery(
+                  "$type:knnVector/foo.bar",
+                  Vector.fromFloats(new float[] {1, 2, 3}, NATIVE),
+                  VectorSimilarityFunction.EUCLIDEAN,
+                  new FieldExistsQuery("$type:knnVector/foo.bar")),
+              DoubleValuesSource.constant(1.0)),
+          result);
+    }
+  }
+
+  @Test
+  public void testVectorSearchOperatorExact_functionScoreWithFlagEnabled_explainsLegacyScorer()
+      throws InvalidQueryException, IOException {
+    LuceneSearchQueryFactoryDistributor factory = searchFactoryWithExactBulkScoringEnabled();
+    Operator operator = exactVectorSearchOperatorWithFunctionScore();
+
+    try (IndexReader reader = DirectoryReader.open(directory)) {
+      Query result = factory.createSearchExplainQuery(operator, reader, DEFAULT_OPTIONS);
+
+      // Explain drops the score wrapper for vectorSearch (pre-existing behavior) but must depict
+      // the same child query that executes: the legacy scorer, not the bulk-scoring query an
+      // unscored translation would produce.
+      Assert.assertEquals(
+          new WrappedKnnQuery(
+              new ExactVectorSearchQuery(
+                  "$type:knnVector/foo.bar",
+                  Vector.fromFloats(new float[] {1, 2, 3}, NATIVE),
+                  VectorSimilarityFunction.EUCLIDEAN,
+                  new FieldExistsQuery("$type:knnVector/foo.bar"))),
+          result);
+    }
+  }
+
+  private static LuceneSearchQueryFactoryDistributor searchFactoryWithExactBulkScoringEnabled() {
+    DynamicFeatureFlagConfig enabled =
+        new DynamicFeatureFlagConfig(
+            DynamicFeatureFlags.EXACT_VECTOR_SEARCH_BULK_SCORING.getName(),
+            DynamicFeatureFlagConfig.Phase.ENABLED,
+            List.of(),
+            List.of(),
+            100,
+            DynamicFeatureFlagConfig.Scope.MONGOT_CLUSTER);
+    DynamicFeatureFlagRegistry registry =
+        new DynamicFeatureFlagRegistry(
+            Optional.of(List.of(enabled)),
+            Optional.empty(),
+            Optional.empty(),
+            Optional.of(new ObjectId()));
+    return LuceneSearchQueryFactoryDistributor.create(
+        SearchIndexDefinitionBuilder.builder()
+            .defaultMetadata()
+            .mappings(
+                DocumentFieldDefinitionBuilder.builder()
+                    .field(
+                        "foo.bar",
+                        FieldDefinitionBuilder.builder()
+                            .knnVector(
+                                KnnVectorFieldDefinitionBuilder.builder()
+                                    .dimensions(3)
+                                    .similarity(VectorSimilarity.EUCLIDEAN)
+                                    .build())
+                            .build())
+                    .build())
+            .build(),
+        IndexFormatVersion.CURRENT,
+        AnalyzerRegistryBuilder.empty(),
+        SynonymRegistryBuilder.empty(),
+        queryMetrics(),
+        false,
+        FeatureFlags.getDefault(),
+        registry);
+  }
+
+  private static Operator exactVectorSearchOperatorWithFunctionScore() {
+    return OperatorBuilder.vectorSearch()
+        .criteria(
+            ExactVectorCriteriaBuilder.builder()
+                .path(FieldPath.parse("foo.bar"))
+                .limit(10)
+                .queryVector(Vector.fromFloats(new float[] {1f, 2f, 3f}, NATIVE))
+                .build())
+        .score(ScoreBuilder.function().expression(new ConstantExpression(1.0)).build())
+        .build();
   }
 
   static IndexMetricsUpdater.QueryingMetricsUpdater queryMetrics() {

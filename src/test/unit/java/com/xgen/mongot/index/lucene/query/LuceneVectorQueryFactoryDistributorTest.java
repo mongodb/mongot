@@ -4,6 +4,9 @@ import static com.xgen.mongot.index.lucene.query.util.BooleanComposer.shouldClau
 import static com.xgen.mongot.util.bson.FloatVector.OriginalType.NATIVE;
 
 import com.xgen.mongot.featureflag.FeatureFlags;
+import com.xgen.mongot.featureflag.dynamic.DynamicFeatureFlagConfig;
+import com.xgen.mongot.featureflag.dynamic.DynamicFeatureFlagRegistry;
+import com.xgen.mongot.featureflag.dynamic.DynamicFeatureFlags;
 import com.xgen.mongot.index.IndexMetricsUpdater;
 import com.xgen.mongot.index.definition.VectorAutoEmbedFieldDefinition;
 import com.xgen.mongot.index.definition.VectorIndexFilterFieldDefinition;
@@ -12,12 +15,17 @@ import com.xgen.mongot.index.definition.quantization.VectorAutoEmbedQuantization
 import com.xgen.mongot.index.definition.quantization.VectorQuantization;
 import com.xgen.mongot.index.lucene.query.context.VectorQueryFactoryContext;
 import com.xgen.mongot.index.lucene.query.custom.ExactVectorSearchQuery;
+import com.xgen.mongot.index.lucene.query.custom.FullScanVectorSearchQuery;
 import com.xgen.mongot.index.lucene.query.custom.MongotKnnFloatQuery;
 import com.xgen.mongot.index.lucene.query.custom.WrappedKnnQuery;
 import com.xgen.mongot.index.query.InvalidQueryException;
 import com.xgen.mongot.index.query.MaterializedVectorSearchQuery;
 import com.xgen.mongot.index.query.operators.CompoundOperator;
 import com.xgen.mongot.index.query.operators.VectorSearchFilter;
+import com.xgen.mongot.index.query.scores.FunctionScore;
+import com.xgen.mongot.index.query.scores.Score;
+import com.xgen.mongot.index.query.scores.ValueBoostScore;
+import com.xgen.mongot.index.query.scores.expressions.ConstantExpression;
 import com.xgen.mongot.index.version.IndexFormatVersion;
 import com.xgen.mongot.util.FieldPath;
 import com.xgen.mongot.util.bson.Vector;
@@ -36,6 +44,7 @@ import com.xgen.testing.mongot.mock.index.SearchIndex;
 import java.io.IOException;
 import java.util.List;
 import java.util.Map;
+import java.util.Optional;
 import org.apache.lucene.document.SortedSetDocValuesField;
 import org.apache.lucene.index.DirectoryReader;
 import org.apache.lucene.index.IndexWriter;
@@ -52,6 +61,7 @@ import org.apache.lucene.search.TermQuery;
 import org.apache.lucene.store.Directory;
 import org.apache.lucene.store.MMapDirectory;
 import org.apache.lucene.util.BytesRef;
+import org.bson.types.ObjectId;
 import org.junit.After;
 import org.junit.Assert;
 import org.junit.Before;
@@ -391,7 +401,41 @@ public class LuceneVectorQueryFactoryDistributorTest {
   }
 
   @Test
-  public void testExactVectorQuery() throws IOException, InvalidQueryException {
+  public void testExactVectorQuery_bulkScoringFlagEnabled_usesFullScanVectorSearchQuery()
+      throws IOException, InvalidQueryException {
+    var path = FieldPath.parse("foo.bar");
+    var mongotQuery =
+        VectorQueryBuilder.builder()
+            .index("test")
+            .criteria(
+                ExactVectorCriteriaBuilder.builder()
+                    .path(path)
+                    .limit(10)
+                    .queryVector(Vector.fromFloats(new float[] {1f, 2f, 3f}, NATIVE))
+                    .build())
+            .build();
+
+    String field = "$type:knnVector/foo.bar";
+    FullScanVectorSearchQuery luceneQuery =
+        new FullScanVectorSearchQuery(
+            field, Vector.fromFloats(new float[] {1, 2, 3}, NATIVE), null, 10);
+
+    new LuceneVectorTranslation(
+            List.of(
+                VectorDataFieldDefinitionBuilder.builder()
+                    .path(path)
+                    .numDimensions(3)
+                    .similarity(VectorSimilarity.EUCLIDEAN)
+                    .quantization(VectorQuantization.NONE)
+                    .build()),
+            FeatureFlags.getDefault(),
+            registryWithExactBulkScoring(DynamicFeatureFlagConfig.Phase.ENABLED))
+        .assertTranslatedTo(mongotQuery, luceneQuery);
+  }
+
+  @Test
+  public void testExactVectorQuery_bulkScoringFlagDisabled_fallsBackToExactVectorSearchQuery()
+      throws IOException, InvalidQueryException {
     var path = FieldPath.parse("foo.bar");
     var mongotQuery =
         VectorQueryBuilder.builder()
@@ -419,12 +463,31 @@ public class LuceneVectorQueryFactoryDistributorTest {
                     .numDimensions(3)
                     .similarity(VectorSimilarity.EUCLIDEAN)
                     .quantization(VectorQuantization.NONE)
-                    .build()))
+                    .build()),
+            FeatureFlags.getDefault(),
+            registryWithExactBulkScoring(DynamicFeatureFlagConfig.Phase.DISABLED))
         .assertTranslatedTo(mongotQuery, luceneQuery);
   }
 
+  private static DynamicFeatureFlagRegistry registryWithExactBulkScoring(
+      DynamicFeatureFlagConfig.Phase phase) {
+    DynamicFeatureFlagConfig config =
+        new DynamicFeatureFlagConfig(
+            DynamicFeatureFlags.EXACT_VECTOR_SEARCH_BULK_SCORING.getName(),
+            phase,
+            List.of(),
+            List.of(),
+            100,
+            DynamicFeatureFlagConfig.Scope.MONGOT_CLUSTER);
+    return new DynamicFeatureFlagRegistry(
+        Optional.of(List.of(config)),
+        Optional.empty(),
+        Optional.empty(),
+        Optional.of(new ObjectId()));
+  }
+
   @Test
-  public void testExactVectorQueryWithFilter()
+  public void testExactVectorQueryWithFilter_bulkScoringFlagEnabled_usesFullScanVectorSearchQuery()
       throws IOException, InvalidQueryException, BsonParseException {
     var vectorPath = FieldPath.parse("foo.vector");
     var filterPath = FieldPath.parse("foo.filter");
@@ -447,26 +510,20 @@ public class LuceneVectorQueryFactoryDistributorTest {
             .build();
 
     var luceneVectorPath = "$type:knnVector/foo.vector";
-    ExactVectorSearchQuery luceneQuery =
-        new ExactVectorSearchQuery(
+    FullScanVectorSearchQuery luceneQuery =
+        new FullScanVectorSearchQuery(
             luceneVectorPath,
             Vector.fromFloats(new float[] {1, 2, 3}, NATIVE),
-            VectorSimilarityFunction.EUCLIDEAN,
             new BooleanQuery.Builder()
-                .add(new FieldExistsQuery(luceneVectorPath), BooleanClause.Occur.FILTER)
                 .add(
-                    new BooleanQuery.Builder()
-                        .add(
-                            new IndexOrDocValuesQuery(
-                                new ConstantScoreQuery(
-                                    new TermQuery(
-                                        new Term("$type:token/foo.filter", new BytesRef("bar")))),
-                                SortedSetDocValuesField.newSlowExactQuery(
-                                    "$type:token/foo.filter", new BytesRef("bar"))),
-                            BooleanClause.Occur.MUST)
-                        .build(),
-                    BooleanClause.Occur.FILTER)
-                .build());
+                    new IndexOrDocValuesQuery(
+                        new ConstantScoreQuery(
+                            new TermQuery(new Term("$type:token/foo.filter", new BytesRef("bar")))),
+                        SortedSetDocValuesField.newSlowExactQuery(
+                            "$type:token/foo.filter", new BytesRef("bar"))),
+                    BooleanClause.Occur.MUST)
+                .build(),
+            10);
 
     new LuceneVectorTranslation(
             List.of(
@@ -476,12 +533,146 @@ public class LuceneVectorQueryFactoryDistributorTest {
                     .similarity(VectorSimilarity.EUCLIDEAN)
                     .quantization(VectorQuantization.NONE)
                     .build(),
-                VectorIndexFilterFieldDefinition.create(filterPath)))
+                VectorIndexFilterFieldDefinition.create(filterPath)),
+            FeatureFlags.getDefault(),
+            registryWithExactBulkScoring(DynamicFeatureFlagConfig.Phase.ENABLED))
         .assertTranslatedTo(mongotQuery, luceneQuery);
   }
 
   @Test
-  public void testExactVectorExplainQuery() throws IOException, InvalidQueryException {
+  public void testExactVectorQuery_parentFilterWithFlagEnabled_usesExactVectorSearchQuery()
+      throws IOException, InvalidQueryException, BsonParseException {
+    var vectorPath = FieldPath.parse("foo.vector");
+    var filterPath = FieldPath.parse("foo.filter");
+    var mongotQuery =
+        VectorQueryBuilder.builder()
+            .criteria(
+                ExactVectorCriteriaBuilder.builder()
+                    .path(vectorPath)
+                    .limit(10)
+                    .queryVector(Vector.fromFloats(new float[] {1f, 2f, 3f}, NATIVE))
+                    .parentFilter(
+                        new VectorSearchFilter.ClauseFilter(
+                            ClauseBuilder.simpleClause()
+                                .addOperator(
+                                    MqlFilterOperatorBuilder.eq().value(ValueBuilder.string("bar")))
+                                .path(filterPath)
+                                .build()))
+                    .build())
+            .index("test")
+            .build();
+
+    var luceneVectorPath = "$type:knnVector/foo.vector";
+    Query parentFilterQuery =
+        new BooleanQuery.Builder()
+            .add(
+                new IndexOrDocValuesQuery(
+                    new ConstantScoreQuery(
+                        new TermQuery(new Term("$type:token/foo.filter", new BytesRef("bar")))),
+                    SortedSetDocValuesField.newSlowExactQuery(
+                        "$type:token/foo.filter", new BytesRef("bar"))),
+                BooleanClause.Occur.MUST)
+            .build();
+    Query expected =
+        new BooleanQuery.Builder()
+            .add(
+                new ExactVectorSearchQuery(
+                    luceneVectorPath,
+                    Vector.fromFloats(new float[] {1, 2, 3}, NATIVE),
+                    VectorSimilarityFunction.EUCLIDEAN,
+                    new FieldExistsQuery(luceneVectorPath)),
+                BooleanClause.Occur.MUST)
+            .add(parentFilterQuery, BooleanClause.Occur.FILTER)
+            .build();
+
+    // parentFilter is ANDed after the child query, so the bulk-scoring path's child-level
+    // top-limit truncation would under-return; even with the flag enabled, parentFilter queries
+    // must stay on the legacy scorer.
+    new LuceneVectorTranslation(
+            List.of(
+                VectorDataFieldDefinitionBuilder.builder()
+                    .path(vectorPath)
+                    .numDimensions(3)
+                    .similarity(VectorSimilarity.EUCLIDEAN)
+                    .quantization(VectorQuantization.NONE)
+                    .build(),
+                VectorIndexFilterFieldDefinition.create(filterPath)),
+            FeatureFlags.getDefault(),
+            registryWithExactBulkScoring(DynamicFeatureFlagConfig.Phase.ENABLED))
+        .assertTranslatedTo(mongotQuery, expected);
+  }
+
+  @Test
+  public void testExactVectorQuery_functionScoreWithFlagEnabled_usesExactVectorSearchQuery()
+      throws IOException, InvalidQueryException {
+    Query result = fromQueryWithOperatorScore(new FunctionScore(new ConstantExpression(1.0)));
+
+    // A function score can promote a lower-scoring document past the raw top-limit, and it is
+    // applied by the caller after FullScanVectorSearchQuery has already truncated, so the
+    // bulk-scoring path must not be used.
+    Assert.assertEquals(
+        new ExactVectorSearchQuery(
+            "$type:knnVector/foo.bar",
+            Vector.fromFloats(new float[] {1, 2, 3}, NATIVE),
+            VectorSimilarityFunction.EUCLIDEAN,
+            new FieldExistsQuery("$type:knnVector/foo.bar")),
+        result);
+  }
+
+  @Test
+  public void testExactVectorQuery_boostScoreWithFlagEnabled_usesFullScanVectorSearchQuery()
+      throws IOException, InvalidQueryException {
+    Query result = fromQueryWithOperatorScore(new ValueBoostScore(2f));
+
+    Assert.assertEquals(
+        new FullScanVectorSearchQuery(
+            "$type:knnVector/foo.bar", Vector.fromFloats(new float[] {1, 2, 3}, NATIVE), null, 10),
+        result);
+  }
+
+  /**
+   * Translates an exact query through {@link VectorSearchQueryFactory#fromQuery} with an operator
+   * score clause attached, mirroring how the $search vectorSearch operator path passes its score to
+   * the factory.
+   */
+  private static Query fromQueryWithOperatorScore(Score score)
+      throws IOException, InvalidQueryException {
+    var path = FieldPath.parse("foo.bar");
+    var mongotQuery =
+        VectorQueryBuilder.builder()
+            .index("test")
+            .criteria(
+                ExactVectorCriteriaBuilder.builder()
+                    .path(path)
+                    .limit(10)
+                    .queryVector(Vector.fromFloats(new float[] {1f, 2f, 3f}, NATIVE))
+                    .build())
+            .build();
+    var definition =
+        LuceneVectorTranslation.getIndexDefinition(
+            List.of(
+                VectorDataFieldDefinitionBuilder.builder()
+                    .path(path)
+                    .numDimensions(3)
+                    .similarity(VectorSimilarity.EUCLIDEAN)
+                    .quantization(VectorQuantization.NONE)
+                    .build()));
+    var registry = registryWithExactBulkScoring(DynamicFeatureFlagConfig.Phase.ENABLED);
+    var context =
+        new VectorQueryFactoryContext(
+            definition, IndexFormatVersion.CURRENT, FeatureFlags.getDefault(), metrics);
+    var factory =
+        new VectorSearchQueryFactory(
+            context, VectorSearchFilterQueryFactory.create(context, registry), registry);
+    try (var reader = DirectoryReader.open(directory)) {
+      return factory.fromQuery(
+          mongotQuery.criteria(), SingleQueryContext.createQueryRoot(reader), Optional.of(score));
+    }
+  }
+
+  @Test
+  public void testExactVectorExplainQuery_bulkScoringFlagEnabled_wrapsFullScanVectorSearchQuery()
+      throws IOException, InvalidQueryException {
 
     var path = FieldPath.parse("foo.bar");
 
@@ -498,7 +689,9 @@ public class LuceneVectorQueryFactoryDistributorTest {
     var context =
         new VectorQueryFactoryContext(
             definition, IndexFormatVersion.CURRENT, FeatureFlags.getDefault(), metrics);
-    var factory = LuceneVectorQueryFactoryDistributor.create(context);
+    var factory =
+        LuceneVectorQueryFactoryDistributor.create(
+            context, registryWithExactBulkScoring(DynamicFeatureFlagConfig.Phase.ENABLED));
 
     var mongotQuery =
         VectorQueryBuilder.builder()
@@ -514,11 +707,8 @@ public class LuceneVectorQueryFactoryDistributorTest {
     var luceneVectorPath = "$type:knnVector/foo.bar";
     var expected =
         new WrappedKnnQuery(
-            new ExactVectorSearchQuery(
-                luceneVectorPath,
-                Vector.fromFloats(new float[] {1, 2, 3}, NATIVE),
-                VectorSimilarityFunction.EUCLIDEAN,
-                new FieldExistsQuery(luceneVectorPath)));
+            new FullScanVectorSearchQuery(
+                luceneVectorPath, Vector.fromFloats(new float[] {1, 2, 3}, NATIVE), null, 10));
 
     try (var reader = DirectoryReader.open(directory)) {
       Query result =

@@ -64,6 +64,7 @@ import com.xgen.mongot.index.query.operators.WildcardOperator;
 import com.xgen.mongot.index.query.operators.type.NonNullValueType;
 import com.xgen.mongot.index.query.optimizer.QueryOptimizer;
 import com.xgen.mongot.index.query.optimizer.rules.DefaultRuleRegistry;
+import com.xgen.mongot.index.query.scores.Score;
 import com.xgen.mongot.index.query.sort.EmbeddedSortScope;
 import com.xgen.mongot.index.query.sort.MongotSortField;
 import com.xgen.mongot.index.query.sort.SequenceToken;
@@ -412,7 +413,14 @@ public class LuceneSearchQueryFactoryDistributor {
   private Query createSearchExplainQuery(Operator operator, SingleQueryContext singleQueryContext)
       throws InvalidQueryException, IOException {
     if (operator instanceof VectorSearchOperator vectorSearchOperator) {
-      return createVectorSearchExplainQuery(vectorSearchOperator.criteria(), singleQueryContext);
+      // Pass the operator's score so explain depicts the same child query the scored execution
+      // path builds: with the bulk-scoring flag on, a ranking-affecting score clause routes
+      // execution to the legacy ExactVectorSearchQuery, and explain must not show the
+      // FullScanVectorSearchQuery that an unscored translation would produce.
+      return createVectorSearchExplainQuery(
+          vectorSearchOperator.criteria(),
+          singleQueryContext,
+          Optional.of(vectorSearchOperator.score()));
     }
 
     return new WrappedQuery(
@@ -426,15 +434,22 @@ public class LuceneSearchQueryFactoryDistributor {
   public Query createVectorSearchExplainQuery(
       MaterializedVectorSearchQuery query, IndexReader indexReader)
       throws InvalidQueryException, IOException {
+    // $vectorSearch over a search index has no operator score clause; Optional.empty() keeps the
+    // exact-search bulk-scoring path eligible for it.
     return createVectorSearchExplainQuery(
-        query.materializedCriteria(), SingleQueryContext.createExplainRoot(indexReader));
+        query.materializedCriteria(),
+        SingleQueryContext.createExplainRoot(indexReader),
+        Optional.empty());
   }
 
   private Query createVectorSearchExplainQuery(
-      VectorSearchCriteria vectorSearchOperator, SingleQueryContext singleQueryContext)
+      VectorSearchCriteria vectorSearchOperator,
+      SingleQueryContext singleQueryContext,
+      Optional<Score> operatorScore)
       throws InvalidQueryException, IOException {
     return new WrappedKnnQuery(
-        this.vectorSearchQueryFactory.fromQuery(vectorSearchOperator, singleQueryContext));
+        this.vectorSearchQueryFactory.fromQuery(
+            vectorSearchOperator, singleQueryContext, operatorScore));
   }
 
   /**
@@ -700,7 +715,9 @@ public class LuceneSearchQueryFactoryDistributor {
 
         case VectorSearchOperator vectorSearchOperator ->
             this.vectorSearchQueryFactory.fromQuery(
-                vectorSearchOperator.criteria(), singleQueryContext);
+                vectorSearchOperator.criteria(),
+                singleQueryContext,
+                Optional.of(vectorSearchOperator.score()));
         case KnnBetaOperator knnBetaOperator -> {
           Optional<Query> filter =
               knnBetaOperator.filter().isPresent()

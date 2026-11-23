@@ -4,7 +4,9 @@ java_library(
     name = "custom",
     srcs = [
         "BitScorer.java",
+        "DocAndScoreQuery.java",
         "ExactVectorSearchQuery.java",
+        "FullScanVectorSearchQuery.java",
         "MongotKnnByteQuery.java",
         "MongotKnnFloatQuery.java",
         "NullnessAwareIndexSortRangeQuery.java",
@@ -25,6 +27,7 @@ java_library(
         "//src/main/java/com/xgen/mongot/index/lucene/util",
         "//src/main/java/com/xgen/mongot/util",
         "//src/main/java/com/xgen/mongot/util/bson",
+        "@maven//:com_google_errorprone_error_prone_annotations",
         "@maven//:com_google_guava_guava",
         "@maven//:org_apache_lucene_lucene_core",
         "@maven//:org_jetbrains_annotations",

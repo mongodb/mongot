@@ -4,6 +4,7 @@ import com.google.errorprone.annotations.Var;
 import com.xgen.mongot.featureflag.Feature;
 import com.xgen.mongot.featureflag.FeatureFlags;
 import com.xgen.mongot.featureflag.dynamic.DynamicFeatureFlagRegistry;
+import com.xgen.mongot.featureflag.dynamic.DynamicFeatureFlags;
 import com.xgen.mongot.index.IndexMetricsUpdater;
 import com.xgen.mongot.index.definition.VectorSimilarity;
 import com.xgen.mongot.index.definition.quantization.VectorAutoEmbedQuantization;
@@ -15,6 +16,8 @@ import com.xgen.mongot.index.lucene.explain.knn.KnnInstrumentationHelper;
 import com.xgen.mongot.index.lucene.explain.knn.VectorSearchExplainer;
 import com.xgen.mongot.index.lucene.explain.tracing.Explain;
 import com.xgen.mongot.index.lucene.query.context.QueryFactoryContext;
+import com.xgen.mongot.index.lucene.query.custom.ExactVectorSearchQuery;
+import com.xgen.mongot.index.lucene.query.custom.FullScanVectorSearchQuery;
 import com.xgen.mongot.index.lucene.query.custom.MongotKnnByteQuery;
 import com.xgen.mongot.index.lucene.query.custom.MongotKnnFloatQuery;
 import com.xgen.mongot.index.lucene.query.util.MetaIdRetriever;
@@ -27,6 +30,8 @@ import com.xgen.mongot.index.query.operators.ApproximateVectorSearchCriteria;
 import com.xgen.mongot.index.query.operators.ExactVectorSearchCriteria;
 import com.xgen.mongot.index.query.operators.VectorEmbeddedOptions;
 import com.xgen.mongot.index.query.operators.VectorSearchCriteria;
+import com.xgen.mongot.index.query.scores.Score;
+import com.xgen.mongot.index.query.scores.ValueBoostScore;
 import com.xgen.mongot.index.version.IndexCapabilities;
 import com.xgen.mongot.util.FieldPath;
 import com.xgen.mongot.util.bson.BitVector;
@@ -62,10 +67,6 @@ class VectorSearchQueryFactory {
   private final QueryFactoryContext factoryContext;
   private final IndexCapabilities indexCapabilities;
   private final VectorSearchFilterQueryFactory vectorSearchFilterQueryFactory;
-
-  // Not read yet -- threaded in ahead of the dynamic feature flag gate for exact-search off-heap
-  // bulk scoring added in CLOUDP-316058, so that follow-up PR doesn't also need this DI plumbing.
-  @SuppressWarnings("unused")
   private final DynamicFeatureFlagRegistry dynamicFeatureFlagRegistry;
 
   VectorSearchQueryFactory(
@@ -79,6 +80,19 @@ class VectorSearchQueryFactory {
   }
 
   Query fromQuery(VectorSearchCriteria criteria, SingleQueryContext queryContext)
+      throws InvalidQueryException, IOException {
+    return fromQuery(criteria, queryContext, Optional.empty());
+  }
+
+  /**
+   * Builds the Lucene query for a vector search criteria. {@code operatorScore} carries the $search
+   * vectorSearch operator's score clause, if any: the caller applies it to the returned query
+   * (LuceneQueryScorer), i.e. after any top-limit truncation done here, so the exact-search
+   * bulk-scoring path is only safe for score shapes that cannot reorder raw vector scores. Callers
+   * without a score clause ($vectorSearch) pass {@link Optional#empty()}.
+   */
+  Query fromQuery(
+      VectorSearchCriteria criteria, SingleQueryContext queryContext, Optional<Score> operatorScore)
       throws InvalidQueryException, IOException {
 
     FieldPath path = criteria.path();
@@ -156,25 +170,26 @@ class VectorSearchQueryFactory {
           "Cosine similarity cannot be calculated against a zero vector.");
     }
 
+    Vector.VectorType vectorType = queryVector.getVectorType();
     if (indexedVectorSimilarity != VectorSimilarity.EUCLIDEAN
-        && queryVector.getVectorType() == Vector.VectorType.BIT) {
+        && vectorType == Vector.VectorType.BIT) {
       throw new InvalidQueryException(
           "Binary vectors can only be used with fields indexed with Euclidean similarity but "
               + "indexed similarity is "
               + indexedVectorSimilarity);
     }
 
-    if (queryVector.getVectorType() == Vector.VectorType.FLOAT16) {
+    if (vectorType == Vector.VectorType.FLOAT16) {
       throw new InvalidQueryException(
           "float16 query vectors are not supported by the Lucene engine");
     }
 
-    String fieldName = getLuceneFieldName(path, embeddedRoot, queryVector.getVectorType());
     // The query vector is shared by concurrent partition tasks, so normalize a copy.
     VectorSearchUtil.NormalizedVector normalized =
         VectorSearchUtil.normalizeIfNeeded(
             queryVector, indexedVectorSimilarity, this.indexCapabilities);
     queryVector = normalized.vector();
+    String fieldName = getLuceneFieldName(path, embeddedRoot, vectorType);
 
     Query childQuery;
     switch (criteria) {
@@ -247,21 +262,44 @@ class VectorSearchQueryFactory {
             };
         break;
 
-      case ExactVectorSearchCriteria unused:
-        // TODO(CLOUDP-316055): Should use the VectorScorer associated with the FieldInfo to do
-        // off-heap scoring rather than computing the similarity function again.
-        Query vectorFieldExistsQuery = new FieldExistsQuery(fieldName);
-        childQuery =
-            new com.xgen.mongot.index.lucene.query.custom.ExactVectorSearchQuery(
-                fieldName,
-                queryVector,
-                normalized.similarity().getLuceneSimilarityFunction(),
-                luceneFilter.isPresent()
-                    ? new BooleanQuery.Builder()
-                        .add(vectorFieldExistsQuery, BooleanClause.Occur.FILTER)
-                        .add(luceneFilter.get(), BooleanClause.Occur.FILTER)
-                        .build()
-                    : vectorFieldExistsQuery);
+      case ExactVectorSearchCriteria c:
+        // Kill switch for the off-heap bulk-scoring exact search path (CLOUDP-316058); see
+        // DynamicFeatureFlags.EXACT_VECTOR_SEARCH_BULK_SCORING javadoc. FullScanVectorSearchQuery
+        // truncates to a child-level top-limit inside rewrite(), which is only correct when the
+        // child query's raw ranking is the final ranking: the ToParentBlockJoinQuery aggregation
+        // for embedded fields and the non-embedded parentFilter wrapper below AND their clauses
+        // after that truncation (with limit 1, a nearest document whose parent is rejected by
+        // parentFilter yields zero results), and a $search score clause is likewise applied by
+        // the caller after it (a function or path-boost score can promote a lower-scoring
+        // document past the raw top-limit). Queries with an embedded root, a parentFilter, or a
+        // ranking-affecting score clause therefore keep the legacy ExactVectorSearchQuery, which
+        // truncates in the collector after those clauses apply. FullScanVectorSearchQuery scores
+        // via the field's own VectorScorer (values.rescorer), which on pre-normalized (IFV>=5
+        // cosine) fields computes dot product against normalized stored vectors, so it needs the
+        // normalized queryVector assigned above; the legacy fallback uses the normalized
+        // similarity.
+        if (embeddedRoot.isEmpty()
+            && luceneParentFilter.isEmpty()
+            && operatorScore.map(VectorSearchQueryFactory::preservesRawRanking).orElse(true)
+            && this.dynamicFeatureFlagRegistry.evaluateClusterInvariant(
+                DynamicFeatureFlags.EXACT_VECTOR_SEARCH_BULK_SCORING)) {
+          childQuery =
+              new FullScanVectorSearchQuery(
+                  fieldName, queryVector, luceneFilter.orElse(null), c.limit());
+        } else {
+          Query vectorFieldExistsQuery = new FieldExistsQuery(fieldName);
+          childQuery =
+              new ExactVectorSearchQuery(
+                  fieldName,
+                  queryVector,
+                  normalized.similarity().getLuceneSimilarityFunction(),
+                  luceneFilter.isPresent()
+                      ? new BooleanQuery.Builder()
+                          .add(vectorFieldExistsQuery, BooleanClause.Occur.FILTER)
+                          .add(luceneFilter.get(), BooleanClause.Occur.FILTER)
+                          .build()
+                      : vectorFieldExistsQuery);
+        }
         break;
     }
 
@@ -309,6 +347,16 @@ class VectorSearchQueryFactory {
     }
 
     return childQuery;
+  }
+
+  /**
+   * True when the operator's score clause cannot change the relative order of the raw vector
+   * scores. Any {@link ValueBoostScore} (a strictly positive constant multiplier) preserves that
+   * order; function and path-boost scores can reorder, and constant scores collapse all scores to a
+   * tie.
+   */
+  private static boolean preservesRawRanking(Score score) {
+    return score instanceof ValueBoostScore;
   }
 
   private interface ApproximateVectorQueryCreator {

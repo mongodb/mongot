@@ -3,7 +3,9 @@ load("//bazel/java:test.bzl", "java_test_suite")
 java_test_suite(
     name = "custom",
     srcs = [
+        "DocAndScoreQueryTest.java",
         "ExactVectorSearchQueryTest.java",
+        "FullScanVectorSearchQueryTest.java",
         "MongotKnnFloatQueryTest.java",
         "MongotKnnQueryMetricsTest.java",
         "WrappedKnnQueryTest.java",

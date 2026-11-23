@@ -220,7 +220,15 @@ public enum DynamicFeatureFlags {
    * bounds via binary search over the sort order, instead of a full scan. Off by default.
    */
   INDEX_SORT_RANGE_QUERY_OPTIMIZATION_ENABLED(
-      "mongot.featureFlag.indexSortRangeQueryOptimizationEnabled", false);
+      "mongot.featureFlag.indexSortRangeQueryOptimizationEnabled", false),
+  /**
+   * When enabled, exact ({@code $vectorSearch}, {@code exact: true}) vector search routes through
+   * {@link com.xgen.mongot.index.lucene.query.custom.FullScanVectorSearchQuery}'s off-heap bulk
+   * scoring instead of the legacy per-document {@code ExactVectorSearchQuery} scorer. Off by
+   * default; enable to roll the optimization out, disable as a kill switch. Toggling requires no
+   * reindex; the on-disk format is unchanged.
+   */
+  EXACT_VECTOR_SEARCH_BULK_SCORING("mongot.featureFlag.enableExactVectorSearchBulkScoring", false);
 
   private final String name;
   private final boolean fallback;
