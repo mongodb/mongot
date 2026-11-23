@@ -14,6 +14,7 @@ import com.xgen.mongot.catalogservice.TopologyMismatchException;
 import com.xgen.mongot.catalogservice.schema.AuthoritativeIndexKey;
 import com.xgen.mongot.catalogservice.schema.IndexEntry;
 import com.xgen.mongot.config.manager.ConfigManager;
+import com.xgen.mongot.config.manager.IncompatibleLatestIndex;
 import com.xgen.mongot.config.provider.mongod.ConfigUpdaterUtils;
 import com.xgen.mongot.config.updater.ConfigUpdater;
 import com.xgen.mongot.config.updater.RetriableConfigUpdateException;
@@ -36,8 +37,10 @@ import com.xgen.mongot.util.mongodb.SyncSourceConfig;
 import com.xgen.mongot.util.mongodb.serialization.MongoDbCollectionInfos;
 import io.micrometer.core.instrument.MeterRegistry;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -168,9 +171,11 @@ public class CommunityConfigUpdater implements ConfigUpdater {
     }
 
     // Unparsable entries are still desired; naming them as unreadable keeps reconciliation from
-    // dropping their local indexes.
+    // dropping their local indexes. The definitions are carried alongside so they can be surfaced
+    // to users, who could otherwise see nothing about the index at all.
     List<IndexDefinition> desiredDefinitions = new ArrayList<>();
     Set<ObjectId> unreadableIndexIds = new HashSet<>();
+    Map<ObjectId, IncompatibleLatestIndex> unreadableLatestIndexes = new HashMap<>();
     for (IndexEntry entry : entries) {
       IndexDefinition definition;
       // Add only after the parser closes: close() is where unknown fields are rejected.
@@ -188,6 +193,19 @@ public class CommunityConfigUpdater implements ConfigUpdater {
                       + "keeping local index as unreadable");
         }
         unreadableIndexIds.add(entry.indexId());
+        // No thin-parsed type means no synthesized status; the index keeps the
+        // meter-and-log-only behavior.
+        IndexDefinition.getTypeFromBson(entry.definitionBson())
+            .ifPresent(
+                type ->
+                    unreadableLatestIndexes.put(
+                        entry.indexId(),
+                        new IncompatibleLatestIndex(
+                            entry.indexId(),
+                            type,
+                            entry.definitionBson(),
+                            entry.customerDefinition(),
+                            e.getMessage())));
         continue;
       }
       if (this.lastUnreadableIndexIds.contains(entry.indexId())) {
@@ -228,7 +246,8 @@ public class CommunityConfigUpdater implements ConfigUpdater {
         indexesByType.searchIndexes,
         List.of(),
         directMongodCollectionSet,
-        unreadableIndexIds);
+        unreadableIndexIds,
+        unreadableLatestIndexes);
   }
 
   @GuardedBy("this")

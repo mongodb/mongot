@@ -11,6 +11,7 @@ import io.micrometer.core.instrument.Tags;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -18,17 +19,17 @@ import java.util.concurrent.ConcurrentHashMap;
 import org.bson.types.ObjectId;
 
 /**
- * The indexes mongot cannot use because their config journal entry could not be parsed, held by
- * index id and split by journal state. This class is not thread-safe.
- *
- * <p>Staged and live are held separately because an index can have a quarantined generation in each
- * at once.
+ * The indexes mongot cannot use, held by index id and split by why: a config journal entry that
+ * could not be parsed (staged and live kept separately, because an index can have a quarantined
+ * generation in each at once), and the authoritative source's latest definition when that itself is
+ * what could not be parsed. This class is not thread-safe.
  *
  * <p>Deleted entries are not tracked: {@link ConfigInitializer} drops everything in the journal's
  * deleted array at startup, so none are left to report on.
  */
 public class IncompatibleIndexes implements QuarantinedIndexLookup {
 
+  // QuarantinedIndex refers to the index on disk.
   private final ConcurrentHashMap<ObjectId, QuarantinedIndex> stagedIndexes =
       new ConcurrentHashMap<>();
   private final ConcurrentHashMap<ObjectId, QuarantinedIndex> liveIndexes =
@@ -40,6 +41,9 @@ public class IncompatibleIndexes implements QuarantinedIndexLookup {
    */
   private final ConcurrentHashMap<IndexProperties, String> liveParseErrorsByProperties =
       new ConcurrentHashMap<>();
+
+  // LatestIndexes refer to the desired IndexDefinitions. Replaced wholesale each update cycle.
+  private volatile Map<ObjectId, IncompatibleLatestIndex> latestIndexes = Map.of();
 
   /**
    * The metric name, under {@link IndexMetricsUpdater#NAMESPACE}, of the per-index quarantine
@@ -140,8 +144,19 @@ public class IncompatibleIndexes implements QuarantinedIndexLookup {
     return new ArrayList<>(this.liveIndexes.values());
   }
 
+  /** Replaces the tracked unparseable latest indexes with this update cycle's snapshot. */
+  public void setLatestIndexes(Map<ObjectId, IncompatibleLatestIndex> snapshot) {
+    this.latestIndexes = Map.copyOf(snapshot);
+  }
+
+  public Collection<IncompatibleLatestIndex> getLatestIndexes() {
+    return List.copyOf(this.latestIndexes.values());
+  }
+
   public boolean isEmpty() {
-    return this.stagedIndexes.isEmpty() && this.liveIndexes.isEmpty();
+    return this.stagedIndexes.isEmpty()
+        && this.liveIndexes.isEmpty()
+        && this.latestIndexes.isEmpty();
   }
 
   /**

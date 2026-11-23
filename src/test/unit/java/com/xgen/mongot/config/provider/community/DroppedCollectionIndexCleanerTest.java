@@ -160,6 +160,36 @@ public class DroppedCollectionIndexCleanerTest {
     assertTrue(this.cleaner.indexDeletedByAllServers(indexId, Set.of(serverId)));
   }
 
+  /**
+   * A synthesized FAILED staged slot (from an unparseable latest definition) is not yet "not
+   * existing": until the server reverts it, cleanup waits.
+   */
+  @Test
+  public void indexDeletedByAllServers_SyntheticFailedStagedSlot_ReturnsFalse() throws Exception {
+    ObjectId serverId = new ObjectId();
+    ObjectId indexId = new ObjectId();
+    IndexStatsEntry entry =
+        new IndexStatsEntry(
+            new IndexStatsEntry.IndexStatsKey(serverId, indexId),
+            IndexDefinition.Type.SEARCH,
+            Optional.of(
+                new IndexStatsEntry.DetailedIndexStats(
+                    IndexStatusMapper.toPersisted(
+                        IndexStatus.doesNotExist(IndexStatus.Reason.INDEX_DROPPED)),
+                    createSearchIndexDefinition(indexId, "test-db", UUID.randomUUID()),
+                    Optional.empty())),
+            Optional.of(
+                new IndexStatsEntry.DetailedIndexStats(
+                    IndexStatusMapper.toPersisted(
+                        IndexStatus.failed(
+                            IndexStatus.INVALID_DEFINITION_MESSAGE_PREFIX + "unparseable")),
+                    createSearchIndexDefinition(indexId, "test-db", UUID.randomUUID()),
+                    Optional.empty())));
+    when(this.indexStats.list(IndexStatsEntry.indexIdFilter(indexId))).thenReturn(List.of(entry));
+
+    assertFalse(this.cleaner.indexDeletedByAllServers(indexId, Set.of(serverId)));
+  }
+
   @Test
   public void indexDeletedByAllServers_EmptyActiveServers_ReturnsTrue() throws Exception {
     ObjectId indexId = new ObjectId();

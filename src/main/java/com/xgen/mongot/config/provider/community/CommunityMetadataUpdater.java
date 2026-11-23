@@ -7,16 +7,21 @@ import com.google.errorprone.annotations.Var;
 import com.google.errorprone.annotations.concurrent.GuardedBy;
 import com.xgen.mongot.catalogservice.CatalogAccessGuard;
 import com.xgen.mongot.catalogservice.IndexStatsEntryMapper;
+import com.xgen.mongot.catalogservice.IndexStatusMapper;
 import com.xgen.mongot.catalogservice.MetadataService;
 import com.xgen.mongot.catalogservice.MetadataServiceException;
 import com.xgen.mongot.catalogservice.TopologyMismatchException;
 import com.xgen.mongot.catalogservice.schema.IndexStatsEntry;
+import com.xgen.mongot.catalogservice.schema.IndexStatusP;
 import com.xgen.mongot.catalogservice.schema.ServerStateEntry;
 import com.xgen.mongot.config.manager.CachedIndexInfoProvider;
+import com.xgen.mongot.config.manager.IncompatibleLatestIndex;
+import com.xgen.mongot.config.manager.IncompatibleLatestIndexInfos;
 import com.xgen.mongot.config.manager.QuarantinedIndex;
 import com.xgen.mongot.config.manager.QuarantinedIndexInfos;
 import com.xgen.mongot.index.IndexInformation;
 import com.xgen.mongot.index.definition.IndexDefinition;
+import com.xgen.mongot.index.status.IndexStatus;
 import com.xgen.mongot.util.Crash;
 import com.xgen.mongot.util.concurrent.Executors;
 import com.xgen.mongot.util.concurrent.NamedScheduledExecutorService;
@@ -302,6 +307,8 @@ public class CommunityMetadataUpdater {
    *   <li>If an index definition or state changes, updates the existing metadata object.
    *   <li>If an index was unchanged since the last run, does nothing.
    *   <li>If an index is quarantined, keeps its entry, rewritten as FAILED with the parse error.
+   *   <li>If an index's latest authoritative definition is unparseable, synthesizes a FAILED
+   *       detailed status for it from the definition carried in memory.
    * </ol>
    */
   private void updateIndexStats() {
@@ -341,6 +348,13 @@ public class CommunityMetadataUpdater {
             e);
         return;
       }
+    }
+
+    // Runs after the quarantine merge, so the substitution operates on the merged row.
+    IncompatibleLatestIndexInfos latestIndexInfos =
+        this.indexInfoProvider.getIncompatibleLatestIndexInfos();
+    if (!latestIndexInfos.isEmpty()) {
+      mergeIncompatibleLatestIndexes(indexStatsEntries, latestIndexInfos);
     }
 
     // Find indexes that are in the cache but no longer returned by the indexInfoProvider to delete
@@ -487,6 +501,80 @@ public class CommunityMetadataUpdater {
       Optional<IndexStatsEntry.DetailedIndexStats> slot, QuarantinedIndex quarantinedIndex) {
     return slot.map(
         stored -> IndexStatsEntryMapper.quarantined(stored, quarantineMessage(quarantinedIndex)));
+  }
+
+  /**
+   * Rewrites the entries of indexes whose latest authoritative definition could not be parsed,
+   * substituting a FAILED detailed status synthesized from the definition carried in memory: into
+   * the staged slot when this server holds a live main index, otherwise into the main slot. A
+   * server whose main is DOES_NOT_EXIST does not host the collection - it has no build to have
+   * failed, so its row is left alone and the FAILED comes from the hosting server. Mirrors what
+   * Atlas reports for invalid indexes.
+   */
+  private void mergeIncompatibleLatestIndexes(
+      Map<IndexStatsEntry.IndexStatsKey, IndexStatsEntry> indexStatsEntries,
+      IncompatibleLatestIndexInfos latestIndexInfos) {
+    for (IncompatibleLatestIndex latestIndex : latestIndexInfos.latestIndexes()) {
+      IndexStatsEntry.IndexStatsKey key =
+          new IndexStatsEntry.IndexStatsKey(this.serverInfo.id(), latestIndex.indexId());
+      Optional<IndexStatsEntry> current = Optional.ofNullable(indexStatsEntries.get(key));
+
+      boolean mainDoesNotExist = current.isPresent() && mainDoesNotExist(current.get());
+      // The tail only makes sense when the main index is actually serving queries; a quarantined
+      // or failed main is not a "last valid index".
+      boolean servingQueries = current.map(CommunityMetadataUpdater::mainServiceable).orElse(false);
+      String message = invalidDefinitionMessage(latestIndex, servingQueries);
+      IndexStatsEntry.DetailedIndexStats synthesized =
+          synthesizedFailedStatus(latestIndex, message);
+
+      IndexDefinition.Type type = current.map(IndexStatsEntry::type).orElse(latestIndex.type());
+
+      if (current.isEmpty()) {
+        indexStatsEntries.put(
+            key, new IndexStatsEntry(key, type, Optional.of(synthesized), Optional.empty()));
+      } else if (!mainDoesNotExist) {
+        indexStatsEntries.put(
+            key,
+            new IndexStatsEntry(key, type, current.get().mainIndex(), Optional.of(synthesized)));
+      }
+      // mainDoesNotExist: this server does not host the collection; its row is left untouched.
+    }
+  }
+
+  /** Whether the row's main index is actually serving queries — the "last valid index". */
+  private static boolean mainServiceable(IndexStatsEntry entry) {
+    return entry
+        .mainIndex()
+        .map(IndexStatsEntry.DetailedIndexStats::status)
+        .map(IndexStatusP::statusCode)
+        .map(status -> IndexStatus.canServiceQueries(IndexStatusMapper.fromPersisted(status)))
+        .orElse(false);
+  }
+
+  private static boolean mainDoesNotExist(IndexStatsEntry entry) {
+    return entry
+        .mainIndex()
+        .map(IndexStatsEntry.DetailedIndexStats::status)
+        .map(IndexStatusP::statusCode)
+        .map(IndexStatusMapper::fromPersisted)
+        .filter(status -> status != IndexStatus.StatusCode.DOES_NOT_EXIST)
+        .isEmpty();
+  }
+
+  private static IndexStatsEntry.DetailedIndexStats synthesizedFailedStatus(
+      IncompatibleLatestIndex latestIndex, String message) {
+    return new IndexStatsEntry.DetailedIndexStats(
+        IndexStatusMapper.toPersisted(IndexStatus.failed(message)),
+        latestIndex.definition(),
+        latestIndex.userDefinition(),
+        Optional.empty());
+  }
+
+  private static String invalidDefinitionMessage(
+      IncompatibleLatestIndex latestIndex, boolean servingQueries) {
+    String message = IndexStatus.INVALID_DEFINITION_MESSAGE_PREFIX + latestIndex.parseError();
+    // Matching the Atlas tail, but only when the main index is actually serving queries.
+    return servingQueries ? message + ". You are still using your last valid index." : message;
   }
 
   private static void logUnreportedQuarantine(

@@ -3,6 +3,7 @@ package com.xgen.mongot.config.provider.community;
 import static com.google.common.truth.Truth.assertThat;
 import static com.xgen.testing.mongot.mock.index.SearchIndex.mockIndex;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doNothing;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.mock;
@@ -21,6 +22,7 @@ import com.xgen.mongot.catalogservice.TopologyMismatchException;
 import com.xgen.mongot.catalogservice.schema.AuthoritativeIndexKey;
 import com.xgen.mongot.catalogservice.schema.IndexEntry;
 import com.xgen.mongot.config.manager.ConfigManager;
+import com.xgen.mongot.config.manager.IncompatibleLatestIndex;
 import com.xgen.mongot.featureflag.Feature;
 import com.xgen.mongot.featureflag.FeatureFlags;
 import com.xgen.mongot.index.Index;
@@ -46,11 +48,13 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import org.bson.BsonDocument;
 import org.bson.BsonInt32;
+import org.bson.BsonString;
 import org.bson.types.ObjectId;
 import org.junit.After;
 import org.junit.Before;
@@ -157,7 +161,12 @@ public class CommunityConfigUpdaterTest {
     verify(this.configManager).handleReplicationAndSyncSourceUpdate(this.syncSourceConfig);
     verify(this.configManager)
         .update(
-            List.of(), List.of(SearchIndex.MOCK_INDEX_DEFINITION), List.of(), Set.of(), Set.of());
+            List.of(),
+            List.of(SearchIndex.MOCK_INDEX_DEFINITION),
+            List.of(),
+            Set.of(),
+            Set.of(),
+            Map.of());
     verify(this.authoritativeIndexCatalog, never()).updateIndex(any(), any(), any());
     verify(this.authoritativeIndexCatalog, never()).deleteIndex(any());
   }
@@ -176,7 +185,8 @@ public class CommunityConfigUpdaterTest {
             List.of(SearchIndex.MOCK_INDEX_DEFINITION),
             List.of(),
             Set.of(),
-            Set.of());
+            Set.of(),
+            Map.of());
     verify(this.authoritativeIndexCatalog, never()).updateIndex(any(), any(), any());
     verify(this.authoritativeIndexCatalog, never()).deleteIndex(any());
   }
@@ -202,13 +212,25 @@ public class CommunityConfigUpdaterTest {
 
     this.communityConfigUpdater.update();
 
+    ArgumentCaptor<Map<ObjectId, IncompatibleLatestIndex>> latestCaptor =
+        ArgumentCaptor.forClass(Map.class);
     verify(this.configManager)
         .update(
-            List.of(),
-            List.of(SearchIndex.MOCK_INDEX_DEFINITION),
-            List.of(),
-            Set.of(),
-            Set.of(unreadableIndexId));
+            eq(List.of()),
+            eq(List.of(SearchIndex.MOCK_INDEX_DEFINITION)),
+            eq(List.of()),
+            eq(Set.of()),
+            eq(Set.of(unreadableIndexId)),
+            latestCaptor.capture());
+    // The unknown field is the only content, so the type cannot be thin-parsed as anything but the
+    // SEARCH default, and the entry is carried with the raw blob it failed to parse from.
+    assertThat(latestCaptor.getValue().keySet()).containsExactly(unreadableIndexId);
+    IncompatibleLatestIndex latest = latestCaptor.getValue().get(unreadableIndexId);
+    assertThat(latest.type()).isEqualTo(IndexDefinition.Type.SEARCH);
+    assertThat(latest.definition())
+        .isEqualTo(new BsonDocument("fieldFromTheFuture", new BsonInt32(1)));
+    assertThat(latest.userDefinition()).isEmpty();
+    assertThat(latest.parseError()).isNotEmpty();
   }
 
   @Test
@@ -229,13 +251,48 @@ public class CommunityConfigUpdaterTest {
 
     this.communityConfigUpdater.update();
 
+    ArgumentCaptor<Map<ObjectId, IncompatibleLatestIndex>> latestCaptor =
+        ArgumentCaptor.forClass(Map.class);
     verify(this.configManager)
         .update(
-            List.of(),
-            List.of(),
-            List.of(),
-            Set.of(),
-            Set.of(SearchIndex.MOCK_INDEX_DEFINITION.getIndexId()));
+            eq(List.of()),
+            eq(List.of()),
+            eq(List.of()),
+            eq(Set.of()),
+            eq(Set.of(SearchIndex.MOCK_INDEX_DEFINITION.getIndexId())),
+            latestCaptor.capture());
+    assertThat(latestCaptor.getValue().keySet())
+        .containsExactly(SearchIndex.MOCK_INDEX_DEFINITION.getIndexId());
+  }
+
+  /** An entry whose type field cannot be thin-parsed gets no synthesized status at all. */
+  @Test
+  public void update_entryWithUnrecognizableType_isUnreadableButCarriesNoLatestIndex()
+      throws Exception {
+    ObjectId unreadableIndexId = new ObjectId();
+    IndexEntry entry =
+        new IndexEntry(
+            new AuthoritativeIndexKey(UUID.randomUUID(), "unreadable"),
+            unreadableIndexId,
+            1,
+            new BsonDocument("type", new BsonString("bogus"))
+                .append("fieldFromTheFuture", new BsonInt32(1)),
+            Optional.empty());
+    when(this.authoritativeIndexCatalog.listIndexes()).thenReturn(List.of(entry));
+
+    this.communityConfigUpdater.update();
+
+    ArgumentCaptor<Map<ObjectId, IncompatibleLatestIndex>> latestCaptor =
+        ArgumentCaptor.forClass(Map.class);
+    verify(this.configManager)
+        .update(
+            eq(List.of()),
+            eq(List.of()),
+            eq(List.of()),
+            eq(Set.of()),
+            eq(Set.of(unreadableIndexId)),
+            latestCaptor.capture());
+    assertThat(latestCaptor.getValue()).isEmpty();
   }
 
   @Test
@@ -278,7 +335,7 @@ public class CommunityConfigUpdaterTest {
     this.communityConfigUpdater.update();
 
     verify(this.configManager)
-        .update(List.of(), List.of(newIndexDefinition), List.of(), Set.of(), Set.of());
+        .update(List.of(), List.of(newIndexDefinition), List.of(), Set.of(), Set.of(), Map.of());
     verify(this.authoritativeIndexCatalog)
         .updateIndexDefinition(AuthoritativeIndexKey.from(indexDefinition), newIndexDefinition);
     verify(this.authoritativeIndexCatalog, never()).deleteIndex(any());
@@ -358,7 +415,7 @@ public class CommunityConfigUpdaterTest {
     this.communityConfigUpdater.update();
 
     verify(this.configManager)
-        .update(List.of(newIndexDefinition), List.of(), List.of(), Set.of(), Set.of());
+        .update(List.of(newIndexDefinition), List.of(), List.of(), Set.of(), Set.of(), Map.of());
     verify(this.authoritativeIndexCatalog)
         .updateIndexDefinition(AuthoritativeIndexKey.from(indexDefinition), newIndexDefinition);
     verify(this.authoritativeIndexCatalog, never()).deleteIndex(any());
@@ -400,7 +457,8 @@ public class CommunityConfigUpdaterTest {
 
     this.communityConfigUpdater.update();
 
-    verify(this.configManager).update(List.of(), List.of(), List.of(), Set.of(), Set.of());
+    verify(this.configManager)
+        .update(List.of(), List.of(), List.of(), Set.of(), Set.of(), Map.of());
     verify(this.authoritativeIndexCatalog, never()).updateIndexDefinition(any(), any());
     verify(this.authoritativeIndexCatalog).deleteIndex(AuthoritativeIndexKey.from(indexDefinition));
   }
@@ -463,7 +521,7 @@ public class CommunityConfigUpdaterTest {
 
     communityConfigUpdater.update();
     verify(mockConfigManager)
-        .update(List.of(), List.of(), List.of(), Set.of(collectionUuid), Set.of());
+        .update(List.of(), List.of(), List.of(), Set.of(collectionUuid), Set.of(), Map.of());
 
     // Verify no updates were issued to the AuthoritativeIndexCatalog
     verify(mockAuthoritativeIndexCatalog, never()).updateIndexDefinition(any(), any());
@@ -852,7 +910,7 @@ public class CommunityConfigUpdaterTest {
     verify(this.mongoDbMetadataClient).maybeUpdateSyncSource(any());
     verify(this.configManager).handleReplicationAndSyncSourceUpdate(any());
     verify(this.authoritativeIndexCatalog, never()).listIndexes();
-    verify(this.configManager, never()).update(any(), any(), any(), any(), any());
+    verify(this.configManager, never()).update(any(), any(), any(), any(), any(), any());
   }
 
   @Test
@@ -866,7 +924,7 @@ public class CommunityConfigUpdaterTest {
     verify(this.mongoDbMetadataClient).maybeUpdateSyncSource(any());
     verify(this.configManager).handleReplicationAndSyncSourceUpdate(any());
     verify(this.authoritativeIndexCatalog, never()).listIndexes();
-    verify(this.configManager, never()).update(any(), any(), any(), any(), any());
+    verify(this.configManager, never()).update(any(), any(), any(), any(), any(), any());
   }
 
   private static List<IndexEntry> entriesOf(IndexDefinition... definitions) {

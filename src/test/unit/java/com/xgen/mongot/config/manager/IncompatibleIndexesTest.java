@@ -3,6 +3,7 @@ package com.xgen.mongot.config.manager;
 import com.xgen.mongot.config.backup.JournalEntryIdentity;
 import com.xgen.mongot.index.IndexMetricsUpdater;
 import com.xgen.mongot.index.IndexUnavailableException;
+import com.xgen.mongot.index.definition.IndexDefinition;
 import com.xgen.mongot.index.definition.IndexDefinitionGeneration;
 import com.xgen.mongot.index.version.Generation;
 import com.xgen.mongot.index.version.IndexFormatVersion;
@@ -16,12 +17,15 @@ import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import io.micrometer.prometheusmetrics.PrometheusConfig;
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
 import java.util.stream.Collectors;
 import org.bson.BsonBoolean;
 import org.bson.BsonDocument;
+import org.bson.BsonInt64;
+import org.bson.BsonString;
 import org.bson.types.ObjectId;
 import org.junit.Assert;
 import org.junit.Test;
@@ -219,6 +223,69 @@ public class IncompatibleIndexesTest {
   }
 
   @Test
+  public void setLatestIndexes_isTracked() {
+    var incompatibleIndexes = incompatibleIndexes();
+    IncompatibleLatestIndex latest = latestIndex(INDEX_ID, "field is required");
+
+    incompatibleIndexes.setLatestIndexes(Map.of(INDEX_ID, latest));
+
+    Assert.assertEquals(List.of(latest), List.copyOf(incompatibleIndexes.getLatestIndexes()));
+    Assert.assertFalse(incompatibleIndexes.isEmpty());
+  }
+
+  @Test
+  public void setLatestIndexes_replacesTheWholeSnapshot() {
+    var incompatibleIndexes = incompatibleIndexes();
+    incompatibleIndexes.setLatestIndexes(Map.of(INDEX_ID, latestIndex(INDEX_ID, "first")));
+
+    IncompatibleLatestIndex second = latestIndex(OTHER_INDEX_ID, "second");
+    incompatibleIndexes.setLatestIndexes(Map.of(OTHER_INDEX_ID, second));
+
+    Assert.assertEquals(List.of(second), List.copyOf(incompatibleIndexes.getLatestIndexes()));
+  }
+
+  @Test
+  public void setLatestIndexes_withEmptySnapshot_prunesEverything() {
+    var incompatibleIndexes = incompatibleIndexes();
+    incompatibleIndexes.setLatestIndexes(Map.of(INDEX_ID, latestIndex(INDEX_ID, "broken")));
+
+    incompatibleIndexes.setLatestIndexes(Map.of());
+
+    Assert.assertTrue(incompatibleIndexes.getLatestIndexes().isEmpty());
+    Assert.assertTrue(incompatibleIndexes.isEmpty());
+  }
+
+  @Test
+  public void latestIndex_definitionVersion_readFromTheBlob() {
+    BsonDocument definition =
+        new BsonDocument("definitionVersion", new BsonInt64(3))
+            .append("fieldFromTheFuture", new BsonBoolean(true));
+
+    var latest =
+        new IncompatibleLatestIndex(
+            INDEX_ID, IndexDefinition.Type.SEARCH, definition, Optional.empty(), "broken");
+
+    Assert.assertEquals(Optional.of(3L), latest.definitionVersion());
+  }
+
+  @Test
+  public void latestIndex_definitionVersionMissingOrGarbage_isEmpty() {
+    var missing =
+        new IncompatibleLatestIndex(
+            INDEX_ID, IndexDefinition.Type.SEARCH, new BsonDocument(), Optional.empty(), "broken");
+    var garbage =
+        new IncompatibleLatestIndex(
+            INDEX_ID,
+            IndexDefinition.Type.SEARCH,
+            new BsonDocument("definitionVersion", new BsonString("not-a-long")),
+            Optional.empty(),
+            "broken");
+
+    Assert.assertEquals(Optional.empty(), missing.definitionVersion());
+    Assert.assertEquals(Optional.empty(), garbage.definitionVersion());
+  }
+
+  @Test
   public void removeAllExcept_dropsTheIdsNotKept_andReportsThem() {
     var incompatibleIndexes = incompatibleIndexes();
     QuarantinedIndex kept = quarantined(INDEX_ID, "foo", "foo is broken", 1);
@@ -404,5 +471,14 @@ public class IncompatibleIndexesTest {
         IndexDefinitionGeneration.Type.SEARCH,
         parseError,
         new BsonDocument("fieldFromTheFuture", new BsonBoolean(true)));
+  }
+
+  private static IncompatibleLatestIndex latestIndex(ObjectId indexId, String parseError) {
+    return new IncompatibleLatestIndex(
+        indexId,
+        IndexDefinition.Type.SEARCH,
+        new BsonDocument("fieldFromTheFuture", new BsonBoolean(true)),
+        Optional.empty(),
+        parseError);
   }
 }

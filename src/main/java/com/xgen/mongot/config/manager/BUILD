@@ -14,6 +14,8 @@ java_library(
         "DefaultConfigManager.java",
         "DesiredConfigStateUpdater.java",
         "IncompatibleIndexes.java",
+        "IncompatibleLatestIndex.java",
+        "IncompatibleLatestIndexInfos.java",
         "IndexActions.java",
         "IndexChangeReason.java",
         "IndexDropWatchdog.java",

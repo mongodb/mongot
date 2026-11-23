@@ -18,6 +18,11 @@ public interface CachedIndexInfoProvider {
    */
   QuarantinedIndexInfos getQuarantinedIndexInfos();
 
+  /**
+   * Returns the latest definitions of the indexes whose authoritative definition would not parse.
+   */
+  IncompatibleLatestIndexInfos getIncompatibleLatestIndexInfos();
+
   /** Returns cached GroupedIndexGenerationMetrics for all of the Indexes currently configured. */
   List<GroupedIndexGenerationMetrics> getGroupedIndexGenerationMetrics();
 

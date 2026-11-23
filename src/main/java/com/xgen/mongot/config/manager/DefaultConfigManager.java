@@ -54,6 +54,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -90,6 +91,8 @@ public class DefaultConfigManager implements ConfigManager {
   private volatile ImmutableList<IndexInformation> cachedIndexInfo;
 
   private volatile QuarantinedIndexInfos cachedQuarantinedIndexInfos;
+
+  private volatile IncompatibleLatestIndexInfos cachedIncompatibleLatestIndexInfos;
 
   private volatile ImmutableMap<ObjectId, List<IndexGenerationStateMetrics>>
       cachedGroupedIndexGenerationStateMetrics;
@@ -371,7 +374,8 @@ public class DefaultConfigManager implements ConfigManager {
       List<SearchIndexDefinition> searchDefinitions,
       List<OverriddenBaseAnalyzerDefinition> analyzerDefinitions,
       Set<UUID> directMongodCollectionSet,
-      Set<ObjectId> unreadableDesiredIds) {
+      Set<ObjectId> unreadableDesiredIds,
+      Map<ObjectId, IncompatibleLatestIndex> unreadableLatestIndexes) {
     ensureOpen("update");
 
     // no dynamic feature flag update is needed since this code path only serves community and
@@ -384,7 +388,8 @@ public class DefaultConfigManager implements ConfigManager {
                     searchDefinitions,
                     analyzerDefinitions,
                     directMongodCollectionSet,
-                    unreadableDesiredIds));
+                    unreadableDesiredIds,
+                    unreadableLatestIndexes));
 
     // Update our cache of index information.
     updateIndexInfos();
@@ -425,13 +430,17 @@ public class DefaultConfigManager implements ConfigManager {
    * @param unreadableDesiredIds ids still desired but whose authoritative definition could not be
    *     used. They are kept out of every destructive diff, and quarantined indexes outside this set
    *     are dropped.
+   * @param unreadableLatestIndexes the unparseable definitions behind a subset of {@code
+   *     unreadableDesiredIds}, registered on {@link ConfigState#incompatibleIndexes} so they can be
+   *     surfaced.
    */
   protected final synchronized void updateCycle(
       List<VectorIndexDefinition> vectorDefinitions,
       List<SearchIndexDefinition> searchDefinitions,
       List<OverriddenBaseAnalyzerDefinition> analyzerDefinitions,
       Set<UUID> directMongodCollectionSet,
-      Set<ObjectId> unreadableDesiredIds)
+      Set<ObjectId> unreadableDesiredIds,
+      Map<ObjectId, IncompatibleLatestIndex> unreadableLatestIndexes)
       throws IOException, InvalidAnalyzerDefinitionException, Invariants.InvariantException {
     List<IndexDefinitionGenerationProducer> producers =
         IndexDefinitionGenerationProducer.createProducers(
@@ -446,6 +455,7 @@ public class DefaultConfigManager implements ConfigManager {
         analyzerDefinitions,
         producers,
         unreadableDesiredIds,
+        unreadableLatestIndexes,
         this.metricsFactory);
 
     if (this.featureFlags.isEnabled(Feature.RETAIN_FAILED_INITIAL_SYNC_DATA_ON_DISK)) {
@@ -526,6 +536,11 @@ public class DefaultConfigManager implements ConfigManager {
   }
 
   @Override
+  public IncompatibleLatestIndexInfos getIncompatibleLatestIndexInfos() {
+    return this.cachedIncompatibleLatestIndexInfos;
+  }
+
+  @Override
   public synchronized ReplicationStatus getReplicationStatus() {
     var lifecycleManager = this.configState.getLifecycleManager();
     return new ReplicationStatus(
@@ -564,6 +579,8 @@ public class DefaultConfigManager implements ConfigManager {
     this.cachedIndexInfo = ImmutableList.copyOf(allIndexInfos.indexInformations());
     this.cachedQuarantinedIndexInfos =
         QuarantinedIndexInfos.from(this.configState.incompatibleIndexes);
+    this.cachedIncompatibleLatestIndexInfos =
+        IncompatibleLatestIndexInfos.from(this.configState.incompatibleIndexes);
     this.cachedGroupedIndexGenerationStateMetrics =
         ImmutableMap.copyOf(allIndexInfos.allIndexGenerationsGrouped());
   }

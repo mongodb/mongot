@@ -20,6 +20,7 @@ import io.micrometer.core.instrument.Tags;
 import java.io.IOException;
 import java.util.Collection;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.stream.Collectors;
@@ -62,6 +63,7 @@ class DesiredConfigStateUpdater {
       List<OverriddenBaseAnalyzerDefinition> analyzerDefinitions,
       List<IndexDefinitionGenerationProducer> producers,
       Set<ObjectId> unreadableDesiredIds,
+      Map<ObjectId, IncompatibleLatestIndex> unreadableLatestIndexes,
       MetricsFactory metricsFactory)
       throws IOException, InvalidAnalyzerDefinitionException, Invariants.InvariantException {
     new DesiredConfigStateUpdater(configState, metricsFactory)
@@ -70,7 +72,8 @@ class DesiredConfigStateUpdater {
             searchDefinitions,
             analyzerDefinitions,
             producers,
-            unreadableDesiredIds);
+            unreadableDesiredIds,
+            unreadableLatestIndexes);
   }
 
   private void updateConfigState(
@@ -78,7 +81,8 @@ class DesiredConfigStateUpdater {
       List<SearchIndexDefinition> searchDefinitions,
       List<OverriddenBaseAnalyzerDefinition> analyzerDefinitions,
       List<IndexDefinitionGenerationProducer> producers,
-      Set<ObjectId> unreadableDesiredIds)
+      Set<ObjectId> unreadableDesiredIds,
+      Map<ObjectId, IncompatibleLatestIndex> unreadableLatestIndexes)
       throws IOException, InvalidAnalyzerDefinitionException, Invariants.InvariantException {
 
     try {
@@ -96,11 +100,19 @@ class DesiredConfigStateUpdater {
     // builds a replacement for.
     dropQuarantinedIndexes(unreadableDesiredIds);
 
+    reconcileLatestIndexes(unreadableLatestIndexes);
+
     ConfigManagerChangePlan plan =
         ConfigManagerChangePlanner.plan(this.configState, producers, unreadableDesiredIds);
 
     logPlanInfo(plan);
     applyPlan(plan);
+  }
+
+  /** Replaces the tracked unparseable latest indexes with this cycle's snapshot. */
+  private void reconcileLatestIndexes(
+      Map<ObjectId, IncompatibleLatestIndex> unreadableLatestIndexes) {
+    this.configState.incompatibleIndexes.setLatestIndexes(unreadableLatestIndexes);
   }
 
   /**

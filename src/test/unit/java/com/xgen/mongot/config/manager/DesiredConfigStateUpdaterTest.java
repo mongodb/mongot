@@ -27,6 +27,7 @@ import com.xgen.mongot.index.IndexGeneration;
 import com.xgen.mongot.index.InitializedIndex;
 import com.xgen.mongot.index.analyzer.definition.OverriddenBaseAnalyzerDefinition;
 import com.xgen.mongot.index.definition.AnalyzerBoundSearchIndexDefinition;
+import com.xgen.mongot.index.definition.IndexDefinition;
 import com.xgen.mongot.index.definition.IndexDefinitionGeneration;
 import com.xgen.mongot.index.definition.IndexDefinitionGenerationProducer;
 import com.xgen.mongot.index.definition.SearchIndexDefinition;
@@ -53,6 +54,7 @@ import com.xgen.testing.mongot.mock.index.VectorIndex;
 import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.UUID;
@@ -1444,6 +1446,83 @@ public class DesiredConfigStateUpdaterTest {
     verify(mocks.indexFactory, never()).deleteGenerationData(any());
   }
 
+  @Test
+  public void unreadableLatestIndex_isRegistered() throws Exception {
+    ConfigStateMocks mocks = getEmptyMocks();
+    IncompatibleLatestIndex latest = incompatibleLatestIndex(MOCK_INDEX_ID, "field is required");
+
+    swapUpdate(
+        mocks,
+        List.of(),
+        List.of(),
+        Set.of(MOCK_INDEX_ID),
+        Map.of(MOCK_INDEX_ID, latest),
+        new MetricsFactory("test", new SimpleMeterRegistry()));
+
+    Assert.assertEquals(
+        List.of(latest), List.copyOf(mocks.configState.incompatibleIndexes.getLatestIndexes()));
+  }
+
+  /** A definition that became parseable again is dropped with the whole snapshot it lived in. */
+  @Test
+  public void latestIndexReadableAgain_isPruned() throws Exception {
+    ConfigStateMocks mocks = getEmptyMocks();
+    mocks.configState.incompatibleIndexes.setLatestIndexes(
+        Map.of(MOCK_INDEX_ID, incompatibleLatestIndex(MOCK_INDEX_ID, "field is required")));
+
+    swapUpdate(mocks, List.of(), List.of(MOCK_INDEX_DEFINITION), Set.of());
+
+    Assert.assertTrue(mocks.configState.incompatibleIndexes.getLatestIndexes().isEmpty());
+  }
+
+  /** An index dropped from the authoritative source is dropped with the whole snapshot. */
+  @Test
+  public void latestIndexDropped_isPruned() throws Exception {
+    ConfigStateMocks mocks = getEmptyMocks();
+    mocks.configState.incompatibleIndexes.setLatestIndexes(
+        Map.of(MOCK_INDEX_ID, incompatibleLatestIndex(MOCK_INDEX_ID, "field is required")));
+
+    swapUpdate(
+        mocks,
+        List.of(),
+        List.of(),
+        Set.of(),
+        Map.of(),
+        new MetricsFactory("test", new SimpleMeterRegistry()));
+
+    Assert.assertTrue(mocks.configState.incompatibleIndexes.getLatestIndexes().isEmpty());
+  }
+
+  /** An entry replaced between cycles carries only the newest parse error. */
+  @Test
+  public void latestIndexUnreadableAgain_isReplaced() throws Exception {
+    ConfigStateMocks mocks = getEmptyMocks();
+    mocks.configState.incompatibleIndexes.setLatestIndexes(
+        Map.of(MOCK_INDEX_ID, incompatibleLatestIndex(MOCK_INDEX_ID, "first")));
+
+    IncompatibleLatestIndex second = incompatibleLatestIndex(MOCK_INDEX_ID, "second");
+    swapUpdate(
+        mocks,
+        List.of(),
+        List.of(),
+        Set.of(MOCK_INDEX_ID),
+        Map.of(MOCK_INDEX_ID, second),
+        new MetricsFactory("test", new SimpleMeterRegistry()));
+
+    Assert.assertEquals(
+        List.of(second), List.copyOf(mocks.configState.incompatibleIndexes.getLatestIndexes()));
+  }
+
+  private static IncompatibleLatestIndex incompatibleLatestIndex(
+      ObjectId indexId, String parseError) {
+    return new IncompatibleLatestIndex(
+        indexId,
+        IndexDefinition.Type.SEARCH,
+        new BsonDocument("fieldFromTheFuture", new BsonBoolean(true)),
+        Optional.empty(),
+        parseError);
+  }
+
   private static QuarantinedIndex quarantinedIndex(ObjectId indexId, String name) {
     return quarantinedIndex(indexId, name, 1);
   }
@@ -1515,6 +1594,17 @@ public class DesiredConfigStateUpdaterTest {
       Set<ObjectId> unreadableDesiredIds,
       MetricsFactory metricsFactory)
       throws Exception {
+    swapUpdate(mocks, vectorIndexes, searchIndexes, unreadableDesiredIds, Map.of(), metricsFactory);
+  }
+
+  private void swapUpdate(
+      ConfigStateMocks mocks,
+      List<VectorIndexDefinition> vectorIndexes,
+      List<SearchIndexDefinition> searchIndexes,
+      Set<ObjectId> unreadableDesiredIds,
+      Map<ObjectId, IncompatibleLatestIndex> unreadableLatestIndexes,
+      MetricsFactory metricsFactory)
+      throws Exception {
     List<IndexDefinitionGenerationProducer> producers =
         IndexDefinitionGenerationProducer.createProducers(
             vectorIndexes,
@@ -1528,6 +1618,7 @@ public class DesiredConfigStateUpdaterTest {
         Collections.emptyList(),
         producers,
         unreadableDesiredIds,
+        unreadableLatestIndexes,
         metricsFactory);
   }
 }
