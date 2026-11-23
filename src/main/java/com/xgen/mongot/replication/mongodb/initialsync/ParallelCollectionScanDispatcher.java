@@ -3,9 +3,12 @@ package com.xgen.mongot.replication.mongodb.initialsync;
 import static com.xgen.mongot.util.Check.checkState;
 
 import com.xgen.mongot.logging.DefaultKeyValueLogger;
+import com.xgen.mongot.metrics.MetricsFactory;
 import com.xgen.mongot.replication.mongodb.common.InitialSyncException;
 import com.xgen.mongot.util.Check;
 import com.xgen.mongot.util.FutureUtils;
+import io.micrometer.core.instrument.Counter;
+import io.micrometer.core.instrument.Timer;
 import java.io.Closeable;
 import java.time.Clock;
 import java.time.Duration;
@@ -17,6 +20,7 @@ import java.util.Optional;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 import org.bson.BsonTimestamp;
 
@@ -28,7 +32,8 @@ class ParallelCollectionScanDispatcher implements Closeable {
 
   private record CollectionScanWorker(
       ParallelCollectionScanPartitionState partitionState,
-      CompletableFuture<ParallelCollectionScanner.Result> future) {}
+      CompletableFuture<ParallelCollectionScanner.Result> future,
+      AtomicLong settledAtNanos) {}
 
   private final DefaultKeyValueLogger logger;
   private final Clock clock;
@@ -36,6 +41,23 @@ class ParallelCollectionScanDispatcher implements Closeable {
   private final Duration collectionScanTime;
   private final ParallelCollectionScannerFactory scannerFactory;
   private final CollectionScanTaskExecutor taskExecutor;
+
+  /**
+   * For a window where a worker consumed its range, the time between the first worker settling and
+   * the last. A worker that has consumed its range sits idle until the others settle, so this grows
+   * with how unevenly the partitions were split. Windows where every worker ran to the deadline are
+   * not recorded, since their workers settle within a batch of each other and the gap is noise.
+   */
+  private final Timer windowStragglerTimer;
+
+  /**
+   * Scan workers started and settled, across every index on the instance. Started minus finished is
+   * the number of partitions being scanned right now. These are counters because a gauge would be
+   * replaced by whichever index's dispatcher registered last.
+   */
+  private final Counter workersStarted;
+
+  private final Counter workersFinished;
 
   private volatile boolean shutdownRequested;
   private volatile boolean closed;
@@ -60,7 +82,8 @@ class ParallelCollectionScanDispatcher implements Closeable {
       InitialSyncContext context,
       Duration collectionScanTime,
       ParallelCollectionScannerFactory scannerFactory,
-      CollectionScanTaskExecutor taskExecutor) {
+      CollectionScanTaskExecutor taskExecutor,
+      MetricsFactory metricsFactory) {
     HashMap<String, Object> defaultKeyValues = new HashMap<>();
     defaultKeyValues.put("indexId", context.getIndexId());
     defaultKeyValues.put("generationId", context.getGenerationId());
@@ -72,6 +95,9 @@ class ParallelCollectionScanDispatcher implements Closeable {
     this.collectionScanTime = collectionScanTime;
     this.scannerFactory = scannerFactory;
     this.taskExecutor = taskExecutor;
+    this.windowStragglerTimer = metricsFactory.timerSec("parallelScanWindowStragglerTime");
+    this.workersStarted = metricsFactory.counter("parallelScanWorkersStarted");
+    this.workersFinished = metricsFactory.counter("parallelScanWorkersFinished");
   }
 
   /**
@@ -197,17 +223,47 @@ class ParallelCollectionScanDispatcher implements Closeable {
 
     CompletableFuture<ParallelCollectionScanner.Result> scanFuture =
         this.taskExecutor.submit(() -> scanner.scanUntil(deadline));
+    // After the submit, so a rejected submit leaves nothing counted that will never settle.
+    this.workersStarted.increment();
 
+    AtomicLong settledAtNanos = new AtomicLong();
     return new CollectionScanWorker(
         partitionState,
         scanFuture.whenComplete(
             (result, throwable) -> {
+              settledAtNanos.set(System.nanoTime());
+              this.workersFinished.increment();
               // The first worker to fail is the one that cancels the generation, so the reason
               // recorded is the cause rather than fallout from the abort it triggers.
               if (throwable != null && this.firstFailure.compareAndSet(null, scanFuture)) {
                 cancelGenerationOnce(throwable);
               }
-            }));
+            }),
+        settledAtNanos);
+  }
+
+  /**
+   * Records how long the earliest-settling worker waited for the last one. Skipped when the window
+   * was stopped, because workers then settle on the abort rather than on their own range, and when
+   * no worker consumed its range.
+   */
+  private void recordStragglerTime(List<CollectionScanWorker> workers) {
+    if (workers.size() < 2 || abortRequested()) {
+      return;
+    }
+    boolean anyRangeConsumed =
+        workers.stream()
+            .anyMatch(
+                worker ->
+                    worker.future().join().stopReason()
+                        == ParallelCollectionScanner.StopReason.RANGE_CONSUMED);
+    if (!anyRangeConsumed) {
+      return;
+    }
+    long first =
+        workers.stream().mapToLong(worker -> worker.settledAtNanos().get()).min().orElse(0);
+    long last = workers.stream().mapToLong(worker -> worker.settledAtNanos().get()).max().orElse(0);
+    this.windowStragglerTimer.record(Duration.ofNanos(last - first));
   }
 
   /** Cancels this generation's queued work once, for whichever of shutdown or failure is first. */
@@ -242,7 +298,10 @@ class ParallelCollectionScanDispatcher implements Closeable {
     }
   }
 
-  /** Records whether each partition consumed its range, now that its worker has settled. */
+  /**
+   * Records whether each partition consumed its range, now that its worker has settled, then the
+   * window's straggler time. The metric comes last so a failure in it cannot skip the state update.
+   */
   private void recordCycleEnd(List<CollectionScanWorker> workers) {
     for (CollectionScanWorker worker : workers) {
       boolean rangeConsumed =
@@ -251,6 +310,7 @@ class ParallelCollectionScanDispatcher implements Closeable {
                   == ParallelCollectionScanner.StopReason.RANGE_CONSUMED;
       worker.partitionState().onCycleEnd(rangeConsumed);
     }
+    recordStragglerTime(workers);
   }
 
   /**

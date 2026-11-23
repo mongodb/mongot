@@ -11,12 +11,16 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import com.xgen.mongot.metrics.MetricsFactory;
 import com.xgen.mongot.monitor.ToggleGate;
 import com.xgen.mongot.replication.mongodb.common.DocumentIndexer;
 import com.xgen.mongot.replication.mongodb.common.IndexingWorkScheduler;
 import com.xgen.mongot.replication.mongodb.common.InitialSyncException;
 import com.xgen.mongot.util.FutureUtils;
 import com.xgen.mongot.util.functionalinterfaces.CheckedSupplier;
+import io.micrometer.core.instrument.MeterRegistry;
+import io.micrometer.core.instrument.Timer;
+import io.micrometer.core.instrument.simple.SimpleMeterRegistry;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -33,6 +37,7 @@ import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicReference;
 import java.util.concurrent.locks.LockSupport;
 import java.util.function.BooleanSupplier;
@@ -96,6 +101,20 @@ public class ParallelCollectionScanDispatcherTest {
     return worker ->
         new ParallelCollectionScanner.Result(
             ParallelCollectionScanner.StopReason.WINDOW_DEADLINE, documentsIndexed);
+  }
+
+  /**
+   * Finishes with its range consumed, but only after the given time, as a larger partition would.
+   */
+  private static Behaviour consumesItsRangeAfter(Duration time, long documentsIndexed) {
+    return worker -> {
+      long end = System.nanoTime() + time.toNanos();
+      while (System.nanoTime() < end) {
+        LockSupport.parkNanos(Duration.ofMillis(1).toNanos());
+      }
+      return new ParallelCollectionScanner.Result(
+          ParallelCollectionScanner.StopReason.RANGE_CONSUMED, documentsIndexed);
+    };
   }
 
   private static Behaviour fails(InitialSyncException failure) {
@@ -175,6 +194,7 @@ public class ParallelCollectionScanDispatcherTest {
     private final Set<Integer> observedAbort = new HashSet<>();
     private final FakeTaskExecutor taskExecutor = new FakeTaskExecutor();
     private final ParallelCollectionScanDispatcher dispatcher;
+    private final MeterRegistry registry = new SimpleMeterRegistry();
 
     private Fixture(List<ParallelCollectionScanPartitionState> partitions) {
       this.partitions = partitions;
@@ -199,7 +219,12 @@ public class ParallelCollectionScanDispatcherTest {
 
       this.dispatcher =
           new ParallelCollectionScanDispatcher(
-              FIXED_CLOCK, context, SCAN_TIME, this::scanner, this.taskExecutor);
+              FIXED_CLOCK,
+              context,
+              SCAN_TIME,
+              this::scanner,
+              this.taskExecutor,
+              new MetricsFactory("test", this.registry));
     }
 
     Fixture where(int partitionId, Behaviour behaviour) {
@@ -294,6 +319,92 @@ public class ParallelCollectionScanDispatcherTest {
     Assert.assertTrue(fixture.partition(2).isDone());
     // Cancelling tears down the generation's queued work, so a window that went fine must not.
     verify(fixture.indexingWorkScheduler, never()).cancel(any(), any(), any());
+  }
+
+  @Test
+  public void dispatchRecordsHowLongTheLastWorkerTrailedTheFirst() throws Exception {
+    Fixture fixture =
+        fixture(partition(0, false), partition(1, false))
+            .where(0, consumesItsRange(1))
+            .where(1, consumesItsRangeAfter(Duration.ofMillis(300), 2));
+
+    fixture.dispatch(HIGH_WATER_MARK);
+
+    Timer straggler = fixture.registry.get("test.parallelScanWindowStragglerTime").timer();
+    Assert.assertEquals(1, straggler.count());
+    Assert.assertTrue(straggler.totalTime(TimeUnit.MILLISECONDS) >= 250);
+  }
+
+  @Test
+  public void dispatchCountsAWorkerStartedAndFinishedForEachUnfinishedPartition() throws Exception {
+    Fixture fixture =
+        fixture(partition(0, true), partition(1, false), partition(2, false))
+            .where(1, runsOutOfWindow(1))
+            .where(2, runsOutOfWindow(2));
+
+    fixture.dispatch(HIGH_WATER_MARK);
+    fixture.dispatch(LATER_HIGH_WATER_MARK);
+
+    // The finished partition gets no worker, so each window starts and settles two.
+    Assert.assertEquals(
+        4.0, fixture.registry.get("test.parallelScanWorkersStarted").counter().count(), 0.0);
+    Assert.assertEquals(
+        4.0, fixture.registry.get("test.parallelScanWorkersFinished").counter().count(), 0.0);
+  }
+
+  @Test
+  public void dispatchCountsEveryWorkerFinishedWhenAWindowFails() {
+    InitialSyncException failure = InitialSyncException.createRequiresResync("mocked failure");
+    Fixture fixture =
+        fixture(partition(0, false), partition(1, false))
+            .where(0, fails(failure))
+            .where(1, stopsWhenAborted(2));
+
+    Assert.assertThrows(InitialSyncException.class, () -> fixture.dispatch(HIGH_WATER_MARK));
+
+    // A leak here would leave the live count above zero once the sync has stopped.
+    Assert.assertEquals(
+        2.0, fixture.registry.get("test.parallelScanWorkersStarted").counter().count(), 0.0);
+    Assert.assertEquals(
+        2.0, fixture.registry.get("test.parallelScanWorkersFinished").counter().count(), 0.0);
+  }
+
+  @Test
+  public void dispatchRecordsNoStragglerTimeWhenEveryWorkerRunsToTheDeadline() throws Exception {
+    Fixture fixture =
+        fixture(partition(0, false), partition(1, false))
+            .where(0, runsOutOfWindow(1))
+            .where(1, runsOutOfWindow(2));
+
+    fixture.dispatch(HIGH_WATER_MARK);
+
+    Assert.assertEquals(
+        0, fixture.registry.get("test.parallelScanWindowStragglerTime").timer().count());
+  }
+
+  @Test
+  public void dispatchRecordsNoStragglerTimeForAWindowWithOneWorker() throws Exception {
+    Fixture fixture = fixture(partition(0, false)).where(0, consumesItsRange(1));
+
+    fixture.dispatch(HIGH_WATER_MARK);
+
+    Assert.assertEquals(
+        0, fixture.registry.get("test.parallelScanWindowStragglerTime").timer().count());
+  }
+
+  @Test
+  public void dispatchRecordsNoStragglerTimeForAWindowThatFailed() {
+    InitialSyncException failure = InitialSyncException.createRequiresResync("mocked failure");
+    Fixture fixture =
+        fixture(partition(0, false), partition(1, false))
+            .where(0, fails(failure))
+            .where(1, consumesItsRangeAfter(Duration.ofMillis(50), 2));
+
+    Assert.assertThrows(InitialSyncException.class, () -> fixture.dispatch(HIGH_WATER_MARK));
+
+    // The second worker consumed its range, so only the failure keeps the window out of the timer.
+    Assert.assertEquals(
+        0, fixture.registry.get("test.parallelScanWindowStragglerTime").timer().count());
   }
 
   /** One partition still holding range keeps the whole sync going, however many others finished. */
@@ -407,6 +518,11 @@ public class ParallelCollectionScanDispatcherTest {
     // Recorded by the worker itself as it stopped, so seeing it means it was told and then joined.
     Assert.assertEquals(Set.of(0), fixture.observedAbort);
     verify(fixture.indexingWorkScheduler, times(1)).cancel(any(), any(), any());
+    // The rejected submit never started a worker, so the live count returns to zero.
+    Assert.assertEquals(
+        1.0, fixture.registry.get("test.parallelScanWorkersStarted").counter().count(), 0.0);
+    Assert.assertEquals(
+        1.0, fixture.registry.get("test.parallelScanWorkersFinished").counter().count(), 0.0);
   }
 
   /**

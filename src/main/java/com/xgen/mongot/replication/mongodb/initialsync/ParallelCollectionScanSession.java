@@ -78,7 +78,8 @@ class ParallelCollectionScanSession implements Closeable {
             context,
             collectionScanTime,
             scannerFactory(clock, context, mongoClient, resumeState, metricsFactory),
-            taskExecutor);
+            taskExecutor,
+            metricsFactory);
 
     context.indexer.updateCommitUserDataSupplier(resumeState::snapshot);
 

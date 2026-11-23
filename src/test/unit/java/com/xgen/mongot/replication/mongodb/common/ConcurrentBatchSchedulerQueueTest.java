@@ -52,6 +52,36 @@ public class ConcurrentBatchSchedulerQueueTest {
   }
 
   @Test
+  public void testInFlightGaugeTracksDispatchedConcurrentBatches() throws Exception {
+    GenerationId genId = newGenerationId();
+    IndexingSchedulerBatch first = addConcurrent(genId);
+    IndexingSchedulerBatch second = addConcurrent(genId);
+    Assert.assertEquals(0.0, concurrentBatchesInFlightGauge(), 0.0);
+
+    removeNow();
+    removeNow();
+    Assert.assertEquals(2.0, concurrentBatchesInFlightGauge(), 0.0);
+
+    this.queue.finalizeBatch(first);
+    Assert.assertEquals(1.0, concurrentBatchesInFlightGauge(), 0.0);
+    this.queue.finalizeBatch(second);
+    Assert.assertEquals(0.0, concurrentBatchesInFlightGauge(), 0.0);
+  }
+
+  @Test
+  public void testInFlightGaugeStaysUntilACancelledBatchFinishes() throws Exception {
+    GenerationId genId = newGenerationId();
+    IndexingSchedulerBatch batch = addConcurrent(genId);
+    removeNow();
+
+    this.queue.cancel(genId, batch.attemptId, new RuntimeException("cancelled"));
+    Assert.assertEquals(1.0, concurrentBatchesInFlightGauge(), 0.0);
+
+    batch.future.complete(null);
+    Assert.assertEquals(0.0, concurrentBatchesInFlightGauge(), 0.0);
+  }
+
+  @Test
   public void testOrderedBatchesOfOneIndexStillRunOneAtATime() throws Exception {
     GenerationId genId = newGenerationId();
     IndexingSchedulerBatch first = ordered(genId);
@@ -338,6 +368,10 @@ public class ConcurrentBatchSchedulerQueueTest {
 
     this.queue.finalizeBatch(ordered);
     Assert.assertEquals(0.0, queuedBatchesGauge(), 0.0);
+  }
+
+  private double concurrentBatchesInFlightGauge() {
+    return this.registry.find("workScheduler.concurrentBatchesInFlight").gauge().value();
   }
 
   private double queuedBatchesGauge() {

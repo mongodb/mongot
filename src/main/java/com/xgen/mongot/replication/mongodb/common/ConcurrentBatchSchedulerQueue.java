@@ -6,6 +6,7 @@ import com.google.common.annotations.VisibleForTesting;
 import com.google.errorprone.annotations.concurrent.GuardedBy;
 import com.xgen.mongot.index.version.GenerationId;
 import com.xgen.mongot.metrics.MetricsFactory;
+import io.micrometer.core.instrument.Tags;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -15,6 +16,7 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.atomic.AtomicLong;
 import org.bson.types.ObjectId;
 import org.jetbrains.annotations.TestOnly;
 
@@ -64,9 +66,14 @@ public class ConcurrentBatchSchedulerQueue<T extends IndexingSchedulerBatch>
   @GuardedBy("this")
   private final Set<T> cancelledInFlightBatches = new HashSet<>();
 
+  /** Concurrent batches that were dispatched and have not finished, across all indexes. */
+  private final AtomicLong concurrentBatchesInFlight;
+
   ConcurrentBatchSchedulerQueue(CommonReplicationConfig.Type type, MetricsFactory metricsFactory) {
     this.queue = new SchedulerQueue<>(type, metricsFactory, false);
     this.inFlightConcurrentBatchesMap = new HashMap<>();
+    Tags typeTag = Tags.of("replicationType", type.name());
+    this.concurrentBatchesInFlight = metricsFactory.numGauge("concurrentBatchesInFlight", typeTag);
   }
 
   ConcurrentBatchSchedulerQueue(MetricsFactory metricsFactory) {
@@ -117,6 +124,7 @@ public class ConcurrentBatchSchedulerQueue<T extends IndexingSchedulerBatch>
     this.inFlightConcurrentBatchesMap
         .computeIfAbsent(batch.generationId, unused -> new LinkedHashSet<>())
         .add(batch);
+    this.concurrentBatchesInFlight.incrementAndGet();
     // remove() takes the batch from the wrapped queue without this lock, so other threads can run
     // before this method does. For example:
     //   1. remove() takes batch A.
@@ -170,6 +178,7 @@ public class ConcurrentBatchSchedulerQueue<T extends IndexingSchedulerBatch>
       return;
     }
     this.cancelledInFlightBatches.remove(batch);
+    this.concurrentBatchesInFlight.decrementAndGet();
     if (inFlight.isEmpty()) {
       this.inFlightConcurrentBatchesMap.remove(batch.generationId);
     }
