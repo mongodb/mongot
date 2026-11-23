@@ -15,6 +15,8 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Optional;
 import java.util.concurrent.BlockingQueue;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ConcurrentMap;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Executor;
 import java.util.concurrent.FutureTask;
@@ -145,7 +147,7 @@ public class PartitionedChangeStreamClient<E extends Exception>
       ReaderFactory<E> readerFactory,
       Executor executor,
       WrapIfThrows<E> exceptionWrapper,
-      MetricsFactory metricsFactory,
+      Metrics metrics,
       Supplier<Optional<BsonTimestamp>> majorityOptime)
       throws E {
     return exceptionWrapper.wrapIfThrows(
@@ -166,7 +168,7 @@ public class PartitionedChangeStreamClient<E extends Exception>
                 resumeToken,
                 start,
                 DEFAULT_MAX_OPTIME_GAP,
-                metricsFactory,
+                metrics,
                 majorityOptime);
           } catch (Exception | Error failure) {
             for (var client : clients) {
@@ -183,7 +185,7 @@ public class PartitionedChangeStreamClient<E extends Exception>
         });
   }
 
-  /** Test-only overload; production callers must pass a MetricsFactory so metrics are scraped. */
+  /** Test-only overload; production callers must pass the node's shared {@link Metrics}. */
   public static <E extends Exception> PartitionedChangeStreamClient<E> resume(
       int partitionCount,
       BsonDocument resumeToken,
@@ -199,7 +201,9 @@ public class PartitionedChangeStreamClient<E extends Exception>
         readerFactory,
         executor,
         exceptionWrapper,
-        new MetricsFactory("changestream", io.micrometer.core.instrument.Metrics.globalRegistry),
+        new Metrics(
+            new MetricsFactory(
+                "changestream", io.micrometer.core.instrument.Metrics.globalRegistry)),
         Optional::empty);
   }
 
@@ -215,9 +219,9 @@ public class PartitionedChangeStreamClient<E extends Exception>
       BsonDocument resumeToken,
       BsonTimestamp start,
       Duration maxOptimeGap,
-      MetricsFactory metricsFactory,
+      Metrics metrics,
       Supplier<Optional<BsonTimestamp>> majorityOptime) {
-    this.metrics = new Metrics(metricsFactory, clients.size());
+    this.metrics = metrics;
     this.majorityOptime = majorityOptime;
     this.latestServerTime = Integer.toUnsignedLong(start.getTime());
     checkArg(
@@ -234,6 +238,7 @@ public class PartitionedChangeStreamClient<E extends Exception>
               resumeToken,
               start,
               () -> this.metrics.pauses.increment(),
+              this.metrics.readerStates.add(),
               this::recordLifecycleObserved));
     }
     this.readers = readers;
@@ -254,7 +259,7 @@ public class PartitionedChangeStreamClient<E extends Exception>
       BsonDocument resumeToken,
       BsonTimestamp start,
       Duration maxOptimeGap,
-      MetricsFactory metricsFactory) {
+      Metrics metrics) {
     this(
         clients,
         executor,
@@ -262,7 +267,7 @@ public class PartitionedChangeStreamClient<E extends Exception>
         resumeToken,
         start,
         maxOptimeGap,
-        metricsFactory,
+        metrics,
         Optional::empty);
   }
 
@@ -281,7 +286,10 @@ public class PartitionedChangeStreamClient<E extends Exception>
         resumeToken,
         start,
         maxOptimeGap,
-        new MetricsFactory("changestream", io.micrometer.core.instrument.Metrics.globalRegistry));
+        new Metrics(
+            new MetricsFactory(
+                "changestream", io.micrometer.core.instrument.Metrics.globalRegistry)),
+        Optional::empty);
   }
 
   /*
@@ -474,8 +482,7 @@ public class PartitionedChangeStreamClient<E extends Exception>
     for (Reader<E> reader : this.readers) {
       if (!reader.isFinished()) {
         this.metrics
-            .partitionLag
-            .get(reader.partition.partitionId())
+            .partitionLag(reader.partition.partitionId())
             .record(Math.max(0, serverTime - Integer.toUnsignedLong(reader.optime.getTime())));
       }
       try {
@@ -514,6 +521,7 @@ public class PartitionedChangeStreamClient<E extends Exception>
     this.completedReaders.clear();
     this.completedReaders.add(Optional.empty());
     this.readers.forEach(Reader::close);
+    this.readers.forEach(reader -> this.metrics.readerStates.remove(reader.stateEntry));
   }
 
   /** Records the lifecycle suffix start, preserving it when a split rename is merged. */
@@ -545,31 +553,41 @@ public class PartitionedChangeStreamClient<E extends Exception>
   }
 
   /**
-   * Metrics shared by all partitioned indexes on this node; none are tagged by index. Lifecycle
-   * counters count client attempts, so observed can exceed delivered while an attempt is waiting or
-   * if it fails or closes before delivery.
+   * Metrics shared by all partitioned indexes on this node; none are tagged by index. Create one
+   * instance per node and pass it to every client, since a second instance replaces the first one's
+   * reader state gauges. Lifecycle counters count client attempts, so observed can exceed delivered
+   * while an attempt is waiting or if it fails or closes before delivery.
    */
-  private static final class Metrics {
+  public static final class Metrics {
     final Counter pauses;
     final DistributionSummary readerDifference;
+    final PartitionReaderStates readerStates;
     final Counter lifecycleObserved;
     final Counter lifecycleDelivered;
 
-    /** Indexed by partition id. */
-    final List<DistributionSummary> partitionLag;
+    private final MetricsFactory factory;
 
-    Metrics(MetricsFactory factory, int partitionCount) {
+    /** Created on first use, keyed by partition id; indexes may use different partition counts. */
+    private final ConcurrentMap<Integer, DistributionSummary> partitionLag =
+        new ConcurrentHashMap<>();
+
+    public Metrics(MetricsFactory factory) {
+      this.factory = factory;
       this.pauses = factory.counter("partitionReaderPauses");
       this.readerDifference = factory.summary("partitionReaderDifferenceSeconds");
-      this.partitionLag = new ArrayList<>();
-      for (int id = 0; id < partitionCount; id++) {
-        this.partitionLag.add(
-            factory.summary("partitionReaderLagSeconds", Tags.of("partition", String.valueOf(id))));
-      }
+      this.readerStates = new PartitionReaderStates(factory);
       this.lifecycleObserved =
           factory.counter("partitionLifecycleEvents", Tags.of("stage", "observed"));
       this.lifecycleDelivered =
           factory.counter("partitionLifecycleEvents", Tags.of("stage", "delivered"));
+    }
+
+    DistributionSummary partitionLag(int partitionId) {
+      return this.partitionLag.computeIfAbsent(
+          partitionId,
+          id ->
+              this.factory.summary(
+                  "partitionReaderLagSeconds", Tags.of("partition", String.valueOf(id))));
     }
   }
 
@@ -596,6 +614,9 @@ public class PartitionedChangeStreamClient<E extends Exception>
     private final Runnable onPauseStart;
     private final Runnable onLifecycleObserved;
 
+    /** This reader's exported state; added and removed by the outer client. */
+    private final PartitionReaderStates.Entry stateEntry;
+
     /**
      * Retains the boundary batch and its first lifecycle position. Presence marks this reader
      * finished. Split rename and invalidate batches have already been combined by fetch(). Accessed
@@ -610,6 +631,7 @@ public class PartitionedChangeStreamClient<E extends Exception>
         BsonDocument resumeToken,
         BsonTimestamp start,
         Runnable onPauseStart,
+        PartitionReaderStates.Entry stateEntry,
         Runnable onLifecycleObserved) {
       this.client = client;
       this.partition = partition;
@@ -619,6 +641,7 @@ public class PartitionedChangeStreamClient<E extends Exception>
       this.pendingFetch = Optional.empty();
       this.lifecycleResult = Optional.empty();
       this.onPauseStart = onPauseStart;
+      this.stateEntry = stateEntry;
       this.onLifecycleObserved = onLifecycleObserved;
     }
 
@@ -667,21 +690,29 @@ public class PartitionedChangeStreamClient<E extends Exception>
         this.onPauseStart.run();
       }
       this.pacingPaused = pauseForPacing;
+      // A fetch submitted before the pause keeps its state until it is consumed.
+      if (pauseForPacing && this.pendingFetch.isEmpty()) {
+        this.stateEntry.set(PartitionReaderStates.State.PAUSED);
+      }
       if (isFinished() || this.pendingFetch.isPresent() || pauseForPacing) {
         return;
       }
+      var stateEntry = this.stateEntry;
       var future =
           new FutureTask<>(this::fetch) {
             @Override
             protected void done() {
+              stateEntry.set(PartitionReaderStates.State.IDLE);
               onCompletion.run();
             }
           };
       this.pendingFetch = Optional.of(future);
+      this.stateEntry.set(PartitionReaderStates.State.ACTIVE);
       try {
         executor.execute(future);
       } catch (RuntimeException | Error rejection) {
         this.pendingFetch = Optional.empty();
+        this.stateEntry.set(PartitionReaderStates.State.IDLE);
         throw rejection;
       }
     }
@@ -716,6 +747,7 @@ public class PartitionedChangeStreamClient<E extends Exception>
         // 3. Retain a lifecycle batch, or advance this reader's safe checkpoint.
         if (result.hasLifecycleEvent()) {
           this.lifecycleResult = Optional.of(new FetchResult(batch, result.lifecycleStart()));
+          this.stateEntry.set(PartitionReaderStates.State.FINISHED);
         } else {
           this.resumeTokenOfNonLifecycleBatch = fetched.getPostBatchResumeToken();
         }

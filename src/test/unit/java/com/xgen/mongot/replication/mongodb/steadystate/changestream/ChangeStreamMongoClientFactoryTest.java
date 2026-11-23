@@ -56,12 +56,13 @@ public class ChangeStreamMongoClientFactoryTest {
   @Test
   public void resumeTimedModeAwareChangeStream_parallelReadersDisabled_returnsTimedClient()
       throws Exception {
+    var registry = MeterAndFtdcRegistry.createWithSimpleRegistries();
     ChangeStreamMongoClientFactory factory =
         ChangeStreamMongoClientFactory.create(
             mock(SessionRefresher.class),
             mock(BatchMongoClient.class),
             mock(ChangeStreamModeSelector.class),
-            MeterAndFtdcRegistry.createWithSimpleRegistries(),
+            registry,
             SteadyStateReplicationConfig.builder()
                 .setNumConcurrentChangeStreams(1)
                 .setMaxInFlightEmbeddingGetMores(1)
@@ -81,17 +82,20 @@ public class ChangeStreamMongoClientFactoryTest {
             () -> false);
 
     assertThat(client).isInstanceOf(TimedChangeStreamClient.class);
+    assertThat(registry.meterRegistry().find("changestream.partitionReaderStates").gauges())
+        .isEmpty();
   }
 
   @Test
   public void resumeTimedModeAwareChangeStream_parallelReadersEnabled_returnsPartitionedClient()
       throws Exception {
+    var registry = MeterAndFtdcRegistry.createWithSimpleRegistries();
     ChangeStreamMongoClientFactory factory =
         ChangeStreamMongoClientFactory.create(
             mock(SessionRefresher.class),
             mock(BatchMongoClient.class),
             mock(ChangeStreamModeSelector.class),
-            MeterAndFtdcRegistry.createWithSimpleRegistries(),
+            registry,
             SteadyStateReplicationConfig.builder()
                 .setNumConcurrentChangeStreams(1)
                 .setMaxInFlightEmbeddingGetMores(1)
@@ -112,7 +116,18 @@ public class ChangeStreamMongoClientFactoryTest {
             () -> false);
 
     assertThat(client).isInstanceOf(PartitionedChangeStreamClient.class);
+    assertThat(idleReaders(registry)).isEqualTo(3.0);
     client.close();
+    assertThat(idleReaders(registry)).isEqualTo(0.0);
+  }
+
+  private static double idleReaders(MeterAndFtdcRegistry registry) {
+    return registry
+        .meterRegistry()
+        .get("changestream.partitionReaderStates")
+        .tag("state", "idle")
+        .gauge()
+        .value();
   }
 
   @Test

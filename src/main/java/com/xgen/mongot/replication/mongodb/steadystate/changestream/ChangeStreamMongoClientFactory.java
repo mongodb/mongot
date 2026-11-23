@@ -53,6 +53,7 @@ class ChangeStreamMongoClientFactory {
   private final boolean enableSplitLargeChangeStreamEvents;
   private final int numParallelChangeStreamReaders;
   private final Optional<Executor> partitionReaderExecutor;
+  private final Optional<PartitionedChangeStreamClient.Metrics> partitionReaderMetrics;
   /* Counts every overload rejection, independent of the retry flag */
   private final OverloadRejectionMetrics overloadRejections;
   /* Present only when RETRY_THROTTLED_GETMORE_ON_SAME_CURSOR is on */
@@ -84,6 +85,9 @@ class ChangeStreamMongoClientFactory {
         replicationConfig.getEnableSplitLargeChangeStreamEvents();
     this.numParallelChangeStreamReaders = replicationConfig.getNumParallelChangeStreamReaders();
     this.partitionReaderExecutor = partitionReaderExecutor;
+    this.partitionReaderMetrics =
+        partitionReaderExecutor.map(
+            unused -> new PartitionedChangeStreamClient.Metrics(this.meterMetricsFactory));
     this.overloadRejections =
         OverloadRejectionMetrics.create(
             meterAndFtdcRegistry.meterRegistry(), OverloadRejectionMetrics.Phase.STEADY_STATE);
@@ -318,7 +322,7 @@ class ChangeStreamMongoClientFactory {
         readerFactory,
         this.partitionReaderExecutor.orElseThrow(),
         SteadyStateException::wrapIfThrows,
-        this.meterMetricsFactory,
+        this.partitionReaderMetrics.orElseThrow(),
         this.majorityOptime);
   }
 
