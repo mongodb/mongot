@@ -5,6 +5,7 @@ import static com.xgen.mongot.util.Check.checkState;
 import com.google.common.annotations.VisibleForTesting;
 import com.google.common.collect.Comparators;
 import com.google.common.collect.ImmutableList;
+import com.google.errorprone.annotations.Var;
 import com.mongodb.MongoNamespace;
 import com.mongodb.ReadConcern;
 import com.xgen.mongot.logging.DefaultKeyValueLogger;
@@ -186,9 +187,10 @@ class InitialSyncPartitionPlanner {
           .log("Partition planning exceeded its budget, falling back to a single cursor scan.");
       return new SequentialFallback(ShortCircuitReason.PLANNING_BUDGET_EXCEEDED);
     } catch (InterruptedException e) {
-      // Reinstated for the scan to act on, since planning never fails a sync itself.
+      // Reinstated for the scan to act on, since planning never fails a sync itself. Reported on
+      // its own because a shutdown or a cancelled sync is not a planning failure.
       Thread.currentThread().interrupt();
-      return new SequentialFallback(ShortCircuitReason.PLANNING_FAILED);
+      return new SequentialFallback(ShortCircuitReason.PLANNING_INTERRUPTED);
     } catch (ExecutionException e) {
       // A backstop: choosePlan converts its own failures, so reaching here means something it
       // could not catch, such as an Error.
@@ -282,6 +284,7 @@ class InitialSyncPartitionPlanner {
   }
 
   private InitialSyncPartitionPlan choosePlan(MongoDbCollectionInfo.Collection collectionInfo) {
+    @Var String step = "preFlight";
     try {
       // Step 1: pre-flight. A clustered collection reports $recordId as BinData rather than an
       // int64, which neither the boundaries nor the partition stop predicate can compare today.
@@ -291,6 +294,7 @@ class InitialSyncPartitionPlanner {
 
       // Step 2: size estimate. collStats reports the count held in collection metadata, so this
       // does not walk the collection the way a countDocuments would.
+      step = "sizeEstimate";
       long documentCount = this.statsClient.getStats(namespace()).getCount();
       if (documentCount < MIN_DOCUMENT_COUNT) {
         this.logger
@@ -305,6 +309,7 @@ class InitialSyncPartitionPlanner {
       // of the data and changes when that node is resynced, which rewrites every recordId. Reading
       // it first means a resync during planning is caught, rather than silently pairing a new id
       // with boundaries sampled from the old copy.
+      step = "captureInitialSyncId";
       Optional<UUID> initialSyncId =
           this.planningClient.captureInitialSyncId(
               namespace(), this.context.getChangeStreamResumeOperationTime());
@@ -313,6 +318,7 @@ class InitialSyncPartitionPlanner {
       }
 
       // Steps 4 and 5: sample _ids, then resolve them to the recordIds the cuts are made on.
+      step = "sampleAndResolve";
       Optional<List<Long>> resolved = sampleAndResolveWithRedraw();
       if (resolved.isEmpty()) {
         return new SequentialFallback(ShortCircuitReason.TOO_FEW_DOCUMENTS);
@@ -320,6 +326,7 @@ class InitialSyncPartitionPlanner {
       List<Long> recordIds = resolved.get();
 
       // Step 6: cut at K-1 evenly spaced quantiles of the sorted recordIds.
+      step = "cutBoundaries";
       int partitionCount =
           Math.clamp(
               this.context.getParallelPartitionCount(), MIN_PARTITION_COUNT, MAX_PARTITION_COUNT);
@@ -332,6 +339,7 @@ class InitialSyncPartitionPlanner {
       // failed read and a broken assumption both mean the same thing here, scan with one cursor.
       this.logger
           .atWarn()
+          .addKeyValue("failedStep", step)
           .setCause(e)
           .log("Partition planning failed, falling back to a single cursor scan.");
       return new SequentialFallback(ShortCircuitReason.PLANNING_FAILED);

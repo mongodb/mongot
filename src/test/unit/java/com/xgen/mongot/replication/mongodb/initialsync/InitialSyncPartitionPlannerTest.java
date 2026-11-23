@@ -14,6 +14,10 @@ import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
+import ch.qos.logback.classic.Level;
+import ch.qos.logback.classic.Logger;
+import ch.qos.logback.classic.spi.ILoggingEvent;
+import ch.qos.logback.core.read.ListAppender;
 import com.google.common.collect.ImmutableList;
 import com.mongodb.MongoException;
 import com.xgen.mongot.metrics.MetricsFactory;
@@ -41,6 +45,7 @@ import java.util.stream.LongStream;
 import org.bson.BsonTimestamp;
 import org.bson.RawBsonDocument;
 import org.junit.Test;
+import org.slf4j.LoggerFactory;
 
 public class InitialSyncPartitionPlannerTest {
 
@@ -253,6 +258,45 @@ public class InitialSyncPartitionPlannerTest {
     assertThat(reasonFrom(plan)).isEqualTo(ShortCircuitReason.PLANNING_FAILED);
   }
 
+  @Test
+  public void plan_sizeEstimateThrows_logsTheFailedStep() {
+    Fixture fixture = Fixture.healthy();
+    when(fixture.statsClient.getStats(any())).thenThrow(new MongoException("collStats failed"));
+    ListAppender<ILoggingEvent> appender = attachLogAppender();
+
+    fixture.planner.plan(ORDINARY_COLLECTION);
+
+    assertThat(failedStepsLogged(appender)).containsExactly("sizeEstimate");
+  }
+
+  @Test
+  public void plan_sampleThrows_logsTheFailedStep() {
+    Fixture fixture = Fixture.healthy();
+    when(fixture.samplingClient.getSamples(any(), any(), anyInt(), any(), any()))
+        .thenThrow(new MongoException("sample failed"));
+    ListAppender<ILoggingEvent> appender = attachLogAppender();
+
+    fixture.planner.plan(ORDINARY_COLLECTION);
+
+    assertThat(failedStepsLogged(appender)).containsExactly("sampleAndResolve");
+  }
+
+  private static ListAppender<ILoggingEvent> attachLogAppender() {
+    ListAppender<ILoggingEvent> appender = new ListAppender<>();
+    appender.start();
+    ((Logger) LoggerFactory.getLogger(InitialSyncPartitionPlanner.class)).addAppender(appender);
+    return appender;
+  }
+
+  private static List<Object> failedStepsLogged(ListAppender<ILoggingEvent> appender) {
+    return appender.list.stream()
+        .filter(event -> event.getLevel() == Level.WARN)
+        .flatMap(event -> event.getKeyValuePairs().stream())
+        .filter(pair -> pair.key.equals("failedStep"))
+        .map(pair -> pair.value)
+        .toList();
+  }
+
   private static ImmutableList<PartitionRange> partitionsFrom(InitialSyncPartitionPlan plan) {
     assertThat(plan).isInstanceOf(PartitionedResult.class);
     return ((PartitionedResult) plan).partitions();
@@ -425,6 +469,34 @@ public class InitialSyncPartitionPlannerTest {
       // Let the abandoned worker finish so it does not outlive the test.
       released.countDown();
     }
+  }
+
+  @Test
+  public void plan_callerInterrupted_reportsInterruptedAndKeepsTheInterrupt() throws Exception {
+    // A shutdown or a cancelled sync interrupts the thread waiting on planning. That is not a
+    // planning failure, and the interrupt still has to reach the scan.
+    CountDownLatch released = new CountDownLatch(1);
+    Fixture fixture = new Fixture(Clock.systemUTC(), Duration.ofSeconds(30));
+    when(fixture.statsClient.getStats(any()))
+        .thenAnswer(
+            invocation -> {
+              released.await();
+              return new CollectionStatsResponse(InitialSyncPartitionPlanner.MIN_DOCUMENT_COUNT, 1);
+            });
+    Thread.currentThread().interrupt();
+
+    InitialSyncPartitionPlan plan;
+    boolean interruptKept;
+    try {
+      plan = fixture.planner.plan(ORDINARY_COLLECTION);
+      // Reading the flag also clears it, so the interrupt does not leak into the next test.
+      interruptKept = Thread.interrupted();
+    } finally {
+      released.countDown();
+    }
+
+    assertThat(reasonFrom(plan)).isEqualTo(ShortCircuitReason.PLANNING_INTERRUPTED);
+    assertThat(interruptKept).isTrue();
   }
 
   @Test

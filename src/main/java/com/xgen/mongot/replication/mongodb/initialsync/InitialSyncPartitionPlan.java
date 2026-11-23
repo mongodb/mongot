@@ -101,6 +101,11 @@ public sealed interface InitialSyncPartitionPlan
     SAMPLE_UNAVAILABLE,
     /** Planning exceeded its wall clock budget. */
     PLANNING_BUDGET_EXCEEDED,
+    /**
+     * The thread waiting on planning was interrupted, which is how a shutdown or a cancelled sync
+     * (for example a dropped index) reaches it. Expected, so alerts must not treat it as a failure.
+     */
+    PLANNING_INTERRUPTED,
     /** A planning read failed, or planning hit an unexpected error. */
     PLANNING_FAILED
   }

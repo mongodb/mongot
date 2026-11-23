@@ -45,6 +45,8 @@ java_test_suite(
         "//src/main/java/com/xgen/testing/mongot/mock/index",
         "//src/main/java/com/xgen/testing/mongot/mock/replication/mongodb/common",
         "//src/main/java/com/xgen/testing/mongot/replication/mongodb",
+        "@maven//:ch_qos_logback_logback_classic",
+        "@maven//:ch_qos_logback_logback_core",
         "@maven//:com_google_errorprone_error_prone_annotations",
         "@maven//:com_google_guava_guava",
         "@maven//:com_google_truth_truth",
@@ -55,5 +57,6 @@ java_test_suite(
         "@maven//:org_mongodb_bson",
         "@maven//:org_mongodb_mongodb_driver_core",
         "@maven//:org_mongodb_mongodb_driver_sync",
+        "@maven//:org_slf4j_slf4j_api",
     ],
 )
