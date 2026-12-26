@@ -292,15 +292,13 @@ public class HighlightResolver {
   /**
    * Returns the Lucene field name from which to load stored values for highlighting.
    *
-   * <p>If the given field name is a multi-field, this method attempts to resolve and return the
-   * corresponding base field, but only if the base field is stored. If the base field is not
-   * stored, or if the input is not a multi-field, the original field name is returned unchanged.
+   * <p>A multi-field uses the base field only when it stores the same sequence of values.
    *
    * <p>Note: Since we do not consider highlighting fields that are indexed inside embedded
    * documents, this method does not explicitly handle embedded document paths.
    *
    * @param luceneFieldName the original Lucene field name, which may be a multi-field
-   * @return the resolved base field name if it is stored; otherwise, the original field name
+   * @return the base field name for shared storage, otherwise the original field name
    */
   @VisibleForTesting
   String getStoredLuceneField(String luceneFieldName) {
@@ -311,8 +309,7 @@ public class HighlightResolver {
     StringMultiFieldPath multiFieldPath = FieldName.MultiField.getFieldPath(luceneFieldName);
     FieldPath baseFieldPath = multiFieldPath.getFieldPath();
 
-    return this.queryTimeMappingChecks.isHighlightableStringField(
-            new StringFieldPath(baseFieldPath), Optional.empty())
+    return this.queryTimeMappingChecks.usesStoredBaseField(multiFieldPath)
         ? FieldName.TypeField.STRING.getLuceneFieldName(baseFieldPath, Optional.empty())
         : luceneFieldName;
   }

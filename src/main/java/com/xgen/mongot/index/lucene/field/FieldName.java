@@ -56,6 +56,8 @@ public class FieldName {
     EMBEDDED_PATH("embeddedPath"),
     EMBEDDED_ROOT("embeddedRoot"),
     FIELD_NAMES("fieldNames"),
+    /** Marks documents where a multi field intentionally omitted stored base text. */
+    FILTERED_MULTI("filteredMulti"),
     ID("_id"),
     PARENT_FIELD("parentField"),
     /** Internal meta field used to encode null/noData ordering for index sort. */

@@ -17,6 +17,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -313,10 +314,30 @@ class LuceneUnifiedHighlighter {
     @Override
     protected List<CharSequence[]> loadFieldValues(
         String[] fields, DocIdSetIterator docIter, int cacheCharsThreshold) throws IOException {
-      // Allocate output arrays
+      // Older documents stored only the base text, even when the limits differed. Load both
+      // fields in one pass and prefer the multi field's own text.
+      String marker = FieldName.MetaField.FILTERED_MULTI.getLuceneFieldName();
+      Map<String, String> fieldsToLoad = new HashMap<>(this.storedLuceneFieldNameMap);
+      String[] legacyBase = new String[fields.length];
+      for (int i = 0; i < fields.length; i++) {
+        String stored = this.storedLuceneFieldNameMap.get(fields[i]);
+        if (FieldName.MultiField.isTypeOf(stored) && !FieldName.EmbeddedField.isTypeOf(stored)) {
+          FieldPath base = FieldName.MultiField.getFieldPath(stored).getFieldPath();
+          legacyBase[i] = FieldName.TypeField.STRING.getLuceneFieldName(base, Optional.empty());
+          fieldsToLoad.put(legacyBase[i], legacyBase[i]);
+          fieldsToLoad.put(marker, marker);
+        }
+      }
+
       int[] remap = new int[fields.length];
-      String[] storedFields =
-          computeStoredFieldsAndRemap(fields, this.storedLuceneFieldNameMap, remap);
+      String[] storedFields = computeStoredFieldsAndRemap(fields, fieldsToLoad, remap);
+      int markerIndex = Arrays.binarySearch(storedFields, marker);
+      int[] fallback = remap.clone();
+      for (int i = 0; i < fields.length; i++) {
+        if (legacyBase[i] != null) {
+          fallback[i] = Arrays.binarySearch(storedFields, legacyBase[i]);
+        }
+      }
 
       List<CharSequence[]> storedFieldValues =
           super.loadFieldValues(storedFields, docIter, cacheCharsThreshold);
@@ -325,8 +346,12 @@ class LuceneUnifiedHighlighter {
           .map(
               storedRow -> {
                 CharSequence[] aligned = new CharSequence[remap.length];
+                // Reanalyzing intentionally skipped base text can produce spurious highlights.
+                boolean allowFallback = markerIndex >= 0 && storedRow[markerIndex] == null;
                 for (int i = 0; i < remap.length; i++) {
-                  aligned[i] = storedRow[remap[i]];
+                  // Old and rewritten documents can coexist in a single index.
+                  CharSequence value = storedRow[remap[i]];
+                  aligned[i] = value == null && allowFallback ? storedRow[fallback[i]] : value;
                 }
                 return aligned;
               })

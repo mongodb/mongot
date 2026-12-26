@@ -181,6 +181,17 @@ public record StringFieldDefinition(
     return Optional.empty();
   }
 
+  /**
+   * A multi field can reuse the base field's stored text only if both index the same values.
+   * Skipping different array elements would misalign the highlighter's offsets.
+   */
+  public boolean storesValuesForMulti(String multiName) {
+    StringFieldDefinition multiDefinition = this.multi.get(multiName);
+    return this.storeFlag
+        && multiDefinition != null
+        && this.ignoreAbove.equals(multiDefinition.ignoreAbove());
+  }
+
   @Override
   public Type getType() {
     return Type.STRING;

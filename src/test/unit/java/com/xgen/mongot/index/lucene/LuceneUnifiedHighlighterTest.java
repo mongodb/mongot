@@ -8,6 +8,7 @@ import com.xgen.mongot.index.definition.IndexDefinition;
 import com.xgen.mongot.index.lucene.explain.explainers.HighlightFeatureExplainer;
 import com.xgen.mongot.index.lucene.explain.timing.ExplainTimings;
 import com.xgen.mongot.index.lucene.explain.tracing.Explain;
+import com.xgen.mongot.index.lucene.field.FieldName;
 import com.xgen.mongot.index.path.string.StringPath;
 import com.xgen.mongot.index.query.InvalidQueryException;
 import com.xgen.mongot.index.query.highlights.Highlight;
@@ -23,7 +24,12 @@ import java.util.Map;
 import java.util.Optional;
 import java.util.stream.Collectors;
 import org.apache.lucene.analysis.standard.StandardAnalyzer;
+import org.apache.lucene.document.Field;
+import org.apache.lucene.document.FieldType;
+import org.apache.lucene.document.StoredField;
+import org.apache.lucene.document.TextField;
 import org.apache.lucene.index.DirectoryReader;
+import org.apache.lucene.index.IndexOptions;
 import org.apache.lucene.index.IndexReader;
 import org.apache.lucene.index.IndexWriter;
 import org.apache.lucene.index.IndexWriterConfig;
@@ -201,6 +207,63 @@ public class LuceneUnifiedHighlighterTest {
 
       return LuceneUnifiedHighlighter.create(
           new IndexSearcher(reader), new StandardAnalyzer(), highlight, query, explainer);
+    }
+
+    @Test
+    public void highlightsAsSearchHighlightsArray_mixedIndex_usesEachDocumentsStoredText()
+        throws IOException {
+      String base = "$type:string/title";
+      String multi = "$multi/title.short";
+      var offsets = new FieldType(TextField.TYPE_NOT_STORED);
+      offsets.setIndexOptions(IndexOptions.DOCS_AND_FREQS_AND_POSITIONS_AND_OFFSETS);
+      // Legacy documents only stored the base text. New documents may index a shorter sequence.
+      writer.addDocument(
+          List.of(new StoredField(base, "match"), new Field(multi, "match", offsets)));
+      writer.addDocument(
+          List.of(
+              new StoredField(base, "unrelated"),
+              new Field(multi, "match", offsets),
+              new StoredField(multi, "match")));
+      var highlight = Highlight.create(Map.of(multi, multi), 1, 100);
+      var query = new TermQuery(new Term(multi, "match"));
+
+      try (var mixedReader = DirectoryReader.open(writer);
+          var analyzer = new StandardAnalyzer()) {
+        var searcher = new IndexSearcher(mixedReader);
+        var highlighter =
+            LuceneUnifiedHighlighter.create(searcher, analyzer, highlight, query, Optional.empty());
+        var results = highlighter.highlightsAsSearchHighlightsArray(searcher.search(query, 2));
+
+        var hit = new SearchHighlightText("match", SearchHighlightText.Type.HIT);
+        Truth.assertThat(results).hasSize(2);
+        Truth.assertThat(results.get(0).getFirst().texts()).containsExactly(hit);
+        Truth.assertThat(results.get(1).getFirst().texts()).containsExactly(hit);
+      }
+    }
+
+    @Test
+    public void highlightsAsSearchHighlightsArray_filteredMulti_doesNotReanalyzeExcludedBaseText()
+        throws IOException {
+      String base = "$type:string/title";
+      String multi = "$multi/title.short";
+      // Only the base field indexed "long". The multi field skipped it due to ignoreAbove.
+      writer.addDocument(
+          List.of(
+              new TextField(base, "long", Field.Store.YES),
+              new StoredField(FieldName.MetaField.FILTERED_MULTI.getLuceneFieldName(), "1")));
+      writer.addDocument(List.of(new TextField(multi, "ok", Field.Store.YES)));
+      var highlight = Highlight.create(Map.of(multi, multi), 1, 100);
+      var query = new TermQuery(new Term(base, "long"));
+
+      try (var indexReader = DirectoryReader.open(writer);
+          var analyzer = new StandardAnalyzer()) {
+        var searcher = new IndexSearcher(indexReader);
+        var highlighter =
+            LuceneUnifiedHighlighter.create(searcher, analyzer, highlight, query, Optional.empty());
+        var results = highlighter.highlightsAsSearchHighlightsArray(searcher.search(query, 1));
+
+        Truth.assertThat(results).containsExactly(List.of());
+      }
     }
 
     @Test

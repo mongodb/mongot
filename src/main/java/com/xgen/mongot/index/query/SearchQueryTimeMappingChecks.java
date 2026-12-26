@@ -8,6 +8,7 @@ import com.xgen.mongot.index.definition.StringFieldDefinition;
 import com.xgen.mongot.index.definition.VectorFieldSpecification;
 import com.xgen.mongot.index.definition.VectorSimilarity;
 import com.xgen.mongot.index.path.string.StringFieldPath;
+import com.xgen.mongot.index.path.string.StringMultiFieldPath;
 import com.xgen.mongot.index.path.string.StringPath;
 import com.xgen.mongot.util.FieldPath;
 import com.xgen.mongot.util.bson.FloatVector;
@@ -158,6 +159,14 @@ public class SearchQueryTimeMappingChecks implements QueryTimeMappingChecks {
     return this.fieldDefinitionResolver
         .getStringFieldDefinition(path, embeddedRoot)
         .map(StringFieldDefinition::storeFlag)
+        .orElse(false);
+  }
+
+  /** Returns whether highlighting a multi field should load the base field's stored values. */
+  public boolean usesStoredBaseField(StringMultiFieldPath path) {
+    return this.fieldDefinitionResolver
+        .getStringFieldDefinition(new StringFieldPath(path.getFieldPath()), Optional.empty())
+        .map(base -> base.storesValuesForMulti(path.getMulti()))
         .orElse(false);
   }
 
