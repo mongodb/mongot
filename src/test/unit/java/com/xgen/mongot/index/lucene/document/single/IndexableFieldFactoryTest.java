@@ -34,6 +34,7 @@ import com.xgen.mongot.util.FieldPath;
 import com.xgen.mongot.util.LoggableIdUtils;
 import com.xgen.mongot.util.bson.Vector;
 import com.xgen.testing.TestUtils;
+import com.xgen.testing.mongot.index.definition.StringFieldDefinitionBuilder;
 import com.xgen.testing.mongot.mock.index.SearchIndex;
 import java.util.List;
 import java.util.Optional;
@@ -78,6 +79,94 @@ public class IndexableFieldFactoryTest {
       (ch.qos.logback.classic.Logger) LoggerFactory.getLogger(IndexableFieldFactory.class);
 
   private static final String facetPath = "path";
+
+  private static ExistingDocumentWrapper newStringDocument() {
+    return ExistingDocumentWrapper.create(
+        new org.apache.lucene.document.Document(),
+        SearchIndexCapabilities.CURRENT,
+        new IndexingMetricsUpdater(SearchIndex.mockMetricsFactory(), IndexDefinition.Type.SEARCH));
+  }
+
+  @Test
+  public void addStringField_ignoreAbove_skipsOnlyValuesOverTheLimit() {
+    var wrapper = newStringDocument();
+    var path = FieldPath.newRoot("code");
+    var definition = StringFieldDefinitionBuilder.builder().ignoreAbove(7).build();
+    String field = FieldName.TypeField.STRING.getLuceneFieldName(path, Optional.empty());
+
+    IndexableFieldFactory.addStringField(wrapper, path, "AB-12345", definition);
+    IndexableFieldFactory.addStringField(wrapper, path, "AB-1234", definition);
+    IndexableFieldFactory.addStringField(wrapper, path, "x".repeat(256), definition);
+    IndexableFieldFactory.addStringField(wrapper, path, "AB", definition);
+
+    assertThat(wrapper.luceneDocument.getValues(field))
+        .asList()
+        .containsExactly("AB-1234", "AB")
+        .inOrder();
+  }
+
+  @Test
+  public void addStringField_supplementaryCharacters_countsUnicodeCodePoints() {
+    var wrapper = newStringDocument();
+    var path = FieldPath.newRoot("code");
+    var definition = StringFieldDefinitionBuilder.builder().ignoreAbove(2).build();
+    String field = FieldName.TypeField.STRING.getLuceneFieldName(path, Optional.empty());
+
+    IndexableFieldFactory.addStringField(wrapper, path, "🍃🍃", definition);
+    IndexableFieldFactory.addStringField(wrapper, path, "🍃ab", definition);
+
+    assertThat(wrapper.luceneDocument.getValues(field)).asList().containsExactly("🍃🍃");
+  }
+
+  @Test
+  public void addStringField_differentMultiLimits_storesEachMatchingSequence() {
+    var wrapper = newStringDocument();
+    var path = FieldPath.newRoot("code");
+    var definition =
+        StringFieldDefinitionBuilder.builder()
+            .ignoreAbove(2)
+            .multi("short", StringFieldDefinitionBuilder.builder().ignoreAbove(1).build())
+            .multi("all", StringFieldDefinitionBuilder.builder().build())
+            .build();
+    String base = FieldName.TypeField.STRING.getLuceneFieldName(path, Optional.empty());
+    String shorter = FieldName.MultiField.getLuceneFieldName(path, "short", Optional.empty());
+    String all = FieldName.MultiField.getLuceneFieldName(path, "all", Optional.empty());
+
+    IndexableFieldFactory.addStringField(wrapper, path, "abc", definition);
+    IndexableFieldFactory.addStringField(wrapper, path, "ab", definition);
+    IndexableFieldFactory.addStringField(wrapper, path, "cd", definition);
+    IndexableFieldFactory.addStringField(wrapper, path, "a", definition);
+
+    var doc = wrapper.luceneDocument;
+    assertThat(doc.getValues(base)).asList().containsExactly("ab", "cd", "a").inOrder();
+    assertThat(doc.getValues(shorter)).asList().containsExactly("a");
+    assertThat(doc.getValues(all)).asList().containsExactly("abc", "ab", "cd", "a").inOrder();
+    assertThat(doc.getField(shorter).fieldType().stored()).isTrue();
+    assertThat(doc.getField(all).fieldType().stored()).isTrue();
+    assertThat(doc.getFields(FieldName.MetaField.FILTERED_MULTI.getLuceneFieldName())).hasLength(1);
+  }
+
+  @Test
+  public void addStringField_equalMultiLimits_storesTextOnlyOnce() {
+    var wrapper = newStringDocument();
+    var path = FieldPath.newRoot("code");
+    var definition =
+        StringFieldDefinitionBuilder.builder()
+            .ignoreAbove(2)
+            .multi("alt", StringFieldDefinitionBuilder.builder().ignoreAbove(2).build())
+            .build();
+    String base = FieldName.TypeField.STRING.getLuceneFieldName(path, Optional.empty());
+    String multi = FieldName.MultiField.getLuceneFieldName(path, "alt", Optional.empty());
+
+    IndexableFieldFactory.addStringField(wrapper, path, "ab", definition);
+
+    assertThat(wrapper.luceneDocument.getField(base).fieldType().stored()).isTrue();
+    assertThat(wrapper.luceneDocument.getField(multi).fieldType().stored()).isFalse();
+    assertThat(
+            wrapper.luceneDocument.getField(
+                FieldName.MetaField.FILTERED_MULTI.getLuceneFieldName()))
+        .isNull();
+  }
 
   @DataPoints("validFacet")
   public static final ImmutableList<String> validFacets =

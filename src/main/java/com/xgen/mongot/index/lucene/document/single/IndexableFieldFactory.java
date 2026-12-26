@@ -226,47 +226,63 @@ public class IndexableFieldFactory {
       FieldPath fieldPath,
       String value,
       StringFieldDefinition fieldDefinition) {
-    String luceneFieldName =
-        FieldName.TypeField.STRING.getLuceneFieldName(fieldPath, document.getEmbeddedRoot());
-    addSingleStringField(
-        document,
-        luceneFieldName,
-        value,
-        fieldDefinition.indexOptions(),
-        fieldDefinition.storeFlag(),
-        fieldDefinition.norms());
+    boolean indexBase = !exceedsIgnoreAbove(value, fieldDefinition);
+    if (indexBase) {
+      String luceneFieldName =
+          FieldName.TypeField.STRING.getLuceneFieldName(fieldPath, document.getEmbeddedRoot());
+      addSingleStringField(
+          document, luceneFieldName, value, fieldDefinition, fieldDefinition.storeFlag());
+    }
 
-    // handle multi fields
+    // Each multi field has its own ignoreAbove limit, even if the base field skipped this value.
     for (Map.Entry<String, StringFieldDefinition> entry : fieldDefinition.multi().entrySet()) {
       String multiName = entry.getKey();
       StringFieldDefinition multiDefinition = entry.getValue();
 
-      // Don't store the multi field if the base field is already stored.
+      if (exceedsIgnoreAbove(value, multiDefinition)) {
+        // Distinguish deliberately omitted text from legacy documents that only stored the base.
+        // One marker covers every multi field because Lucene rewrites whole documents.
+        if (indexBase && fieldDefinition.storeFlag() && multiDefinition.storeFlag()) {
+          String marker = FieldName.MetaField.FILTERED_MULTI.getLuceneFieldName();
+          if (document.luceneDocument.getField(marker) == null) {
+            document.put(new StoredField(marker, "1"));
+          }
+        }
+        continue;
+      }
+
       addSingleStringField(
           document,
           FieldName.MultiField.getLuceneFieldName(
               new StringMultiFieldPath(fieldPath, multiName), document.getEmbeddedRoot()),
           value,
-          multiDefinition.indexOptions(),
-          multiDefinition.storeFlag() && !fieldDefinition.storeFlag(),
-          multiDefinition.norms());
+          multiDefinition,
+          multiDefinition.storeFlag() && !fieldDefinition.storesValuesForMulti(multiName));
     }
+  }
+
+  private static boolean exceedsIgnoreAbove(String value, StringFieldDefinition definition) {
+    if (definition.ignoreAbove().isEmpty()) {
+      return false;
+    }
+    int limit = definition.ignoreAbove().get();
+    // A Unicode code point occupies one or two UTF-16 units. Only scan ambiguous lengths.
+    return value.length() > 2L * limit
+        || (value.length() > limit && value.codePointCount(0, value.length()) > limit);
   }
 
   private static void addSingleStringField(
       AbstractDocumentWrapper document,
       String luceneFieldName,
       String value,
-      StringFieldDefinition.IndexOptions indexOptions,
-      boolean store,
-      StringFieldDefinition.NormsOptions norms) {
-
+      StringFieldDefinition definition,
+      boolean store) {
     FieldType fieldType =
         new FieldTypeBuilder()
-            .withIndexOptions(indexOptions)
+            .withIndexOptions(definition.indexOptions())
             .tokenized(true)
             .stored(store)
-            .omitNorms(norms == StringFieldDefinition.NormsOptions.OMIT)
+            .omitNorms(definition.norms() == StringFieldDefinition.NormsOptions.OMIT)
             .build();
 
     IndexableField indexableField = new Field(luceneFieldName, value, fieldType);

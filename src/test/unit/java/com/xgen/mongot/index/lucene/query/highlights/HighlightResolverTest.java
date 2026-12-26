@@ -892,6 +892,26 @@ public class HighlightResolverTest {
   }
 
   @Test
+  public void getStoredLuceneField_multiLimits_sharesOnlyMatchingValues() {
+    var definition =
+        StringFieldDefinitionBuilder.builder()
+            .ignoreAbove(7)
+            .multi("same", StringFieldDefinitionBuilder.builder().ignoreAbove(7).build())
+            .multi("all", StringFieldDefinitionBuilder.builder().build())
+            .build();
+    var mappings =
+        DocumentFieldDefinitionBuilder.builder()
+            .dynamic(false)
+            .field("title", FieldDefinitionBuilder.builder().string(definition).build())
+            .build();
+
+    var resolver = HighlightResolver.create(createFieldDefinitionResolver(mappings));
+
+    Assert.assertEquals("$type:string/title", resolver.getStoredLuceneField("$multi/title.same"));
+    Assert.assertEquals("$multi/title.all", resolver.getStoredLuceneField("$multi/title.all"));
+  }
+
+  @Test
   public void getStoredLuceneField_multiToBaseNotStored() throws Exception {
     var mappings =
         DocumentFieldDefinitionBuilder.builder()
